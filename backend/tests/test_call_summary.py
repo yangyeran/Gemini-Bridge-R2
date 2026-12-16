@@ -230,6 +230,65 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         store.finish_tool_call("test", active["id"], "succeeded")
         self.assertNotIn("sessionPath", store.dashboard("test")["lastToolCall"])
 
+    async def test_stream_shows_progress_and_can_be_stopped(self):
+        from gemini_bridge import project_tree
+        project_tree.add_search(self.mcp, self.projects)
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        def hold_after_chunk(control, position, size):
+            control.permissions.report_search_progress(position, size)
+            loop.call_soon_threadsafe(entered.set)
+            if not control.stopped.wait(5):
+                raise TimeoutError("stop did not reach scanner")
+
+        monitor = asyncio.create_task(self.engine.monitor_jobs())
+        args = {"mode": "stream", "query": "original", "under": "sample.txt"}
+        try:
+            with patch.object(project_tree.StreamControl, "report", hold_after_chunk):
+                task = asyncio.create_task(self.engine.call(self.cid, "search_files", args))
+                await asyncio.wait_for(entered.wait(), 4)
+                call, = self.dashboard()["activeCalls"]
+                self.assertTrue(call["stoppable"])
+                self.assertIn("MiB", call["summary"])
+                receipt = await asyncio.to_thread(self.engine.store.stop_call, self.auth.issuer, call["id"])
+                self.assertTrue(receipt["stopped"])
+                result = await task
+                data = result.structuredContent or json.loads(result.content[0].text)
+                self.assertTrue(data["interrupted_by_owner"])
+                self.assertFalse(data["matches"])
+                self.assert_finished(call, "interrupted")
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+        result = await self.engine.call(self.cid, "search_files", args)
+        data = result.structuredContent or json.loads(result.content[0].text)
+        self.assertEqual(data["matches"][0]["byte_offset"], 0)
+        self.assertEqual(self.dashboard()["lastToolCall"]["status"], "succeeded")
+
+    async def test_slow_single_read_keeps_dashboard_responsive(self):
+        project_edit.add_edit_tools(self.mcp, self.projects)
+        entered = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        lines_at = project_edit.lines_at
+
+        def slow_read(*args):
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(2)
+            return lines_at(*args)
+
+        with patch.object(project_edit, "lines_at", side_effect=slow_read):
+            task = asyncio.create_task(self.engine.call(self.cid, "read_lines", {"path": "sample.txt"}))
+            try:
+                await asyncio.wait_for(entered.wait(), 4)
+                self.assertFalse(task.done(), "event loop could not observe the in-flight read")
+                call, = self.dashboard()["activeCalls"]
+                self.assertEqual(call["action"], "read_lines")
+            finally:
+                release.set()
+                await task
+        self.assert_finished(call, "succeeded")
+
     async def test_slow_batch_read_keeps_dashboard_responsive(self):
         project_edit.add_edit_tools(self.mcp, self.projects)
         started = threading.Event()

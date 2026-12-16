@@ -71,10 +71,72 @@ function classifyNativeError(rawMessage) {
   };
 }
 
+// Native v1 replies carry no request ID. Keep at most one idle port and lease it
+// exclusively to one dashboard read. Concurrent tabs never share an in-flight port.
+let idleDashboard = null;
+
+function pollDashboard(runtime, host, payload) {
+  let slot = idleDashboard;
+  idleDashboard = null;
+  if (!slot) {
+    const port = runtime.connectNative(host);
+    slot = { port };
+    port.onDisconnect.addListener(() => {
+      const reason = runtime.lastError?.message || port.error?.message;
+      clearTimeout(slot.timer);
+      if (idleDashboard === slot) idleDashboard = null;
+      const info = classifyNativeError(reason);
+      slot.fail?.(Object.assign(new Error(info.message), { code: info.code }));
+    });
+  }
+  clearTimeout(slot.timer);
+  const { port } = slot;
+  return new Promise((resolve, reject) => {
+    function clear() {
+      clearTimeout(slot.timer);
+      port.onMessage.removeListener(reply);
+      slot.fail = null;
+    }
+    function reply(message) {
+      clear();
+      if (idleDashboard) {
+        port.disconnect();
+      } else {
+        idleDashboard = slot;
+        slot.timer = setTimeout(() => {
+          if (idleDashboard !== slot) return;
+          idleDashboard = null;
+          port.disconnect();
+        }, 15000);
+      }
+      resolve(message);
+    }
+    slot.fail = (error) => {
+      clear();
+      reject(error);
+    };
+    port.onMessage.addListener(reply);
+    slot.timer = setTimeout(() => {
+      slot.fail(Object.assign(new Error("Local dashboard timeout"), { code: "native_timeout" }));
+      port.disconnect();
+    }, 6000);
+    try {
+      port.postMessage(payload);
+    } catch (error) {
+      slot.fail(error);
+      port.disconnect();
+    }
+  });
+}
+
 async function sendNativeRaw(host, payload) {
   if (isDesktopApp()) {
     const api = await waitForDesktopApi();
     return api.dispatch(payload);
+  }
+  const runtime = globalThis.browser?.runtime ?? globalThis.chrome?.runtime;
+  if (payload.op === "dashboard.get" && runtime?.connectNative) {
+    return pollDashboard(runtime, host, payload);
   }
   if (globalThis.browser?.runtime?.sendNativeMessage) {
     return globalThis.browser.runtime.sendNativeMessage(host, payload).catch((err) => {

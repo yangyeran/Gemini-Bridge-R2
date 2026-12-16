@@ -2143,6 +2143,12 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   white-space: nowrap;
 }
 
+.gb-live-clock {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
 @keyframes gb-live-fade-out {
   from {
     opacity: 1;
@@ -5267,6 +5273,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     theme,
     dashboard: null,
     transportError: null,
+    dashboardMs: null,
+    historyReadAt: 0,
+    historyError: false,
     approvals: [],
     activities: [],
     activityNextCursor: null,
@@ -8622,6 +8631,49 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return wrap;
   }
 
+  function localTiming() {
+    return tr("overlay.localTiming", { ms: state.dashboardMs ?? "–" });
+  }
+
+  function liveRecords(dash) {
+    const calls = (dash.activeCalls ?? []).filter((c) => c && isCurrentSessionItem(c));
+    const box = el("section", { class: "gb-live-records", style: "padding:8px 0 12px;" });
+    const heading = !calls.length
+      ? tr("overlay.localIdle")
+      : tr("overlay.localActive", { count: calls.length });
+    box.append(el("div", { class: "gb-list-head" }, [
+      el("strong", { text: heading }),
+      el("span", { class: "gb-local-timing", style: "font-size:11.5px;color:var(--ink-sec)", text: localTiming() }),
+    ]));
+    for (const call of calls) {
+      const line = el("div", { class: "gb-list-head", style: "margin-top:8px;gap:8px" }, [
+        el("span", {
+          class: "gb-chip", "data-tone": "cobalt", "data-started-at": call.startedAt || null,
+          text: runningLabel(call.startedAt),
+        }),
+        el("span", {
+          style: "flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px",
+          text: formatLiveCallLabel(call.action, call.summary),
+        }),
+      ]);
+      if (call.stoppable && call.id && typeof transport.stopCall === "function") {
+        const stopping = state.stoppingCallIds.has(call.id);
+        const button = el("button", {
+          class: "gb-btn-ghost", type: "button", disabled: stopping,
+          "data-call-id": call.id, text: tr(stopping ? "overlay.stopping" : "overlay.stop"),
+        });
+        button.addEventListener("click", () => submitStopCall(call.id));
+        line.append(button);
+      }
+      box.append(line);
+    }
+    box.append(el("div", {
+      style: "margin-top:6px;font-size:11.5px;color:var(--ink-muted);line-height:1.45",
+      text: tr("overlay.localTimingHint"),
+    }));
+    return box;
+  }
+
   function renderDrawer() {
     if (!state.drawerTab) {
       state.lastAnimatedDrawerTab = null;
@@ -9687,7 +9739,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       body.append(wrap);
     } else {
-      if (state.activities.length === 0) {
+      if (svcReady) body.append(liveRecords(dash));
+      if (state.historyError) {
+        body.append(el("div", { class: "gb-empty", text: tr("overlay.historyRetry") }));
+      }
+      if (state.activities.length === 0 && !state.historyError) {
         body.append(el("div", { class: "gb-empty", text: tr("overlay.recordsEmpty") }));
       } else {
         for (const a of state.activities) {
@@ -10212,7 +10268,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return state.approvals.find((item) => item.status === "running" && isCurrentSessionItem(item));
   }
 
-  function triggerRecentMcpGlow(action, risk = "normal", durationMs = 4800, summary = "", sessionPath = null) {
+  function triggerRecentMcpGlow(action, risk = "normal", durationMs = 4800, summary = "", sessionPath = null, status = null) {
     const now = Date.now();
     const fadeMs = Math.min(RECENT_CALL_FADE_MS, Math.max(400, Math.floor(durationMs * 0.35)));
     const fadeAt = now + Math.max(800, durationMs - fadeMs);
@@ -10220,6 +10276,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.recentMcpCall = {
       action,
       risk,
+      status,
       summary: String(summary || "").trim(),
       sessionPath,
       fadeAt,
@@ -10457,6 +10514,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     bgCompletionTimer = timer;
   }
 
+  function runningLabel(startedAt) {
+    const ms = Date.parse(startedAt);
+    const age = Number.isFinite(ms) ? ` ${Math.max(0, Math.floor((Date.now() - ms) / 1000))}s` : "";
+    return tr("overlay.status.running") + age;
+  }
+
   function getActiveMcpSignal() {
     const dash = state.dashboard;
     // 1) 后端若直接上报正在进行中的调用列表（向前兼容）
@@ -10472,6 +10535,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         mode: "running",
         risk: isHighRiskItem({ action: act, risk: first?.risk }) ? "high" : "normal",
         label: formatLiveCallLabel(act, first?.summary || first?.command || ""),
+        startedAt: first.startedAt,
+        status: "running",
         stopCallId: stoppable ? stoppable.id : null,
       };
     }
@@ -10496,7 +10561,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         active: true,
         mode: "running",
         risk: "normal",
-        label: tr("overlay.mcpCalling"),
+        label: tr("overlay.waitingTool"),
       };
     }
 
@@ -10530,6 +10595,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         mode: "running",
         risk: state.recentMcpCall.risk || "normal",
         label: formatLiveCallLabel(state.recentMcpCall.action, state.recentMcpCall.summary),
+        status: state.recentMcpCall.status,
+        recent: true,
         fading,
         fadeElapsedMs,
       };
@@ -10626,6 +10693,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const midExtras = [];
     if (mcpSignal.active && mcpSignal.label) {
+      const statusKey = STATUS_META[mcpSignal.status]?.labelKey;
+      const statusLabel = mcpSignal.status === "running" ? runningLabel(mcpSignal.startedAt)
+        : statusKey ? tr(statusKey) : "";
+      const liveContent = [el("span", { class: "gb-bar-live-text", text: mcpSignal.label })];
+      if (statusLabel) {
+        liveContent.unshift(el("span", {
+          class: "gb-live-clock",
+          "data-started-at": mcpSignal.startedAt || null,
+          text: statusLabel,
+        }));
+      }
       const livePill = el(
         "span",
         {
@@ -10633,11 +10711,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-action": "open-records-live",
           "data-risk": mcpSignal.risk,
           "data-fading": mcpSignal.fading ? "true" : null,
-          title: mcpSignal.fading
-            ? tr("overlay.barDoneHint", { label: mcpSignal.label })
+          title: mcpSignal.recent
+            ? (statusLabel ? `${statusLabel} · ${mcpSignal.label}` : mcpSignal.label)
             : tr("overlay.barCallingHint", { label: mcpSignal.label }),
         },
-        [el("span", { class: "gb-bar-live-text", text: mcpSignal.label })]
+        liveContent
       );
       if (mcpSignal.fading && Number.isFinite(mcpSignal.fadeElapsedMs)) {
         livePill.style.animationDelay = `-${(mcpSignal.fadeElapsedMs / 1000).toFixed(3)}s`;
@@ -11613,6 +11691,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  // A stalled read must release state.loading so future polls can recover.
+  // Do not race, retry or replay approvals, writes, commands or other mutations.
+  async function refreshRead(promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(tr("overlay.refreshTimeout"))), 8000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   let refreshSeq = 0;
   let queuedRefresh = null;
   let queuedRefreshPromise = null;
@@ -11635,6 +11726,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const seq = ++refreshSeq;
     const prevHadError = Boolean(state.transportError);
     const prevServiceState = state.dashboard?.service?.state || "";
+    const prevLastCall = state.dashboard?.lastToolCall?.id;
     const prevSessionRev = currentChatSession(state.dashboard)?.revision ?? null;
     state.loading = true;
     try {
@@ -11642,10 +11734,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       do {
         chatPath = location.pathname || "/";
         projectWriteVersion = state.sessionProjectWriteVersion;
-        dash = await transport.getDashboard(isHomeUrlPath(chatPath) ? undefined : chatPath);
+        const beforeRead = performance.now();
+        dash = await refreshRead(transport.getDashboard(isHomeUrlPath(chatPath) ? undefined : chatPath));
         if (destroyed || seq !== refreshSeq) return;
+        state.dashboardMs = Math.max(0, Math.round(performance.now() - beforeRead));
       } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
       state.dashboard = dash;
+      const timing = topRoot.querySelector(".gb-local-timing");
+      if (timing) timing.textContent = localTiming();
       if (dash.driveRootsLocked || dash.driveRootsAllowed) {
         state.driveRootsConfirm = false;
         if (state.workspaceAddForm?.drivePrompt) {
@@ -11672,11 +11768,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         !silent ||
         (dash?.pendingCount ?? 0) > 0 ||
         state.approvals.some((a) => a.status === "pending" || a.status === "running");
-      const needActivity = !silent || state.drawerTab === "records" || !hasDashSummary;
+      const needActivity = !silent || !hasDashSummary || (state.drawerTab === "records" &&
+        (state.historyError || prevLastCall !== dash.lastToolCall?.id || Date.now() - state.historyReadAt >= 5000));
 
       const [appRes, actRes] = await Promise.all([
-        needApprovals ? transport.listApprovals().catch(() => ({ items: [] })) : Promise.resolve(null),
-        needActivity ? transport.listActivity(null).catch(() => ({ items: [], nextCursor: null })) : Promise.resolve(null),
+        needApprovals ? refreshRead(transport.listApprovals()).catch(() => ({ items: [] })) : Promise.resolve(null),
+        needActivity ? refreshRead(transport.listActivity(null)).catch(() => null) : Promise.resolve(null),
       ]);
       if (destroyed || seq !== refreshSeq) return;
       const prevPending = activeApprovals().length;
@@ -11701,13 +11798,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 lt.status === "denied" || lt.status === "failed" || isHighRiskItem(lt)
                   ? "high"
                   : "normal";
-              triggerRecentMcpGlow(lt.action, callRisk, 5600, lt.summary || "", lt.sessionPath);
+              triggerRecentMcpGlow(lt.action, callRisk, 5600, lt.summary || "", lt.sessionPath, lt.status);
             }
           }
         }
       }
 
+      if (needActivity) state.historyError = !actRes;
       if (actRes) {
+        state.historyReadAt = Date.now();
         const freshActs = actRes.items ?? [];
         if (!state.activitySeeded) {
           for (const x of freshActs) state.seenActivityIds.add(x.id);
@@ -11728,7 +11827,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 newestFresh.status === "denied" || newestFresh.status === "failed" || isHighRiskItem(newestFresh)
                   ? "high"
                   : "normal";
-              triggerRecentMcpGlow(newestFresh.action, callRisk, 5600, newestFresh.summary || "", newestFresh.sessionPath);
+              triggerRecentMcpGlow(newestFresh.action, callRisk, 5600, newestFresh.summary || "", newestFresh.sessionPath, newestFresh.status);
             }
           }
         }
@@ -11745,7 +11844,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       ensureRunningPoll();
     } catch (error) {
       if (destroyed || seq !== refreshSeq) return;
-      state.transportError = error?.message || tr("overlay.errNotConnected");
+      state.transportError = error?.code === "native_timeout" ? tr("overlay.refreshTimeout")
+        : error?.message || tr("overlay.errNotConnected");
       state.dashboard = null;
       state.approvals = [];
       state.activities = [];
@@ -11798,7 +11898,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           },
           rev: state.policyRevision,
           conns: state.dashboard?.connections?.length ?? 0,
-          activeCalls: (state.dashboard?.activeCalls ?? []).map((c) => [c?.id || c?.action || c?.tool, c?.sessionPath]),
+          historyError: state.historyError,
+          activeCalls: (state.dashboard?.activeCalls ?? []).filter(isCurrentSessionItem)
+            .map((c) => [c?.id || c?.action || c?.tool, c?.sessionPath, c?.summary, c?.stoppable, c?.startedAt]),
           lastTool: state.dashboard?.lastToolCall
             ? [state.dashboard.lastToolCall.id, state.dashboard.lastToolCall.status, state.dashboard.lastToolCall.sessionPath]
             : null,
@@ -12076,6 +12178,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   countdownTimer = setInterval(() => {
     if (destroyed || document.hidden) return;
+    const clock = bottomRoot.querySelector(".gb-live-clock");
+    const startedAt = clock?.getAttribute("data-started-at");
+    if (startedAt) clock.textContent = runningLabel(startedAt);
+    if (state.drawerTab === "records") {
+      for (const node of topShadow.querySelectorAll("[data-started-at]")) {
+        node.textContent = runningLabel(node.getAttribute("data-started-at"));
+      }
+    }
     for (const node of topShadow.querySelectorAll("[data-countdown-for]")) {
       const exp = node.getAttribute("data-expires-at");
       if (exp) node.textContent = formatRemaining(exp);

@@ -1,5 +1,7 @@
 # Gemini Bridge
 
+> **R2** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4 (MIT). The one-click installer below downloads upstream, not R2. See [R2 build and checks](docs/R2.md).
+
 **English** | [简体中文](README.zh-CN.md)
 
 Connect Gemini Web and the official Gemini Desktop client to your **Linux, macOS, or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.

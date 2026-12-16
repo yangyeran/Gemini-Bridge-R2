@@ -870,6 +870,17 @@ class Store(NoteRouting):
         )
         return call_id
 
+    def update_search_summary(self, instance, call_id, summary):
+        # Progress is optional: never queue behind an approval or policy change.
+        try:
+            with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
+                db.execute(
+                    "UPDATE active_tool_calls SET summary=? WHERE instance=? AND id=? AND action='search_files'",
+                    (summary, instance, call_id),
+                )
+        except sqlite3.Error:
+            pass
+
     def bind_local_job(self, instance, call_id, approval_id, cid):
         with self.tx() as db:
             db.execute("INSERT INTO local_job_controls(instance,id,approval_id,cid) VALUES (?,?,?,?)",

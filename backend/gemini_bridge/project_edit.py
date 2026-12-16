@@ -1,7 +1,9 @@
 import asyncio
 import bisect
+import codecs
 import difflib
 import hashlib
+import io
 import os
 import re
 import stat
@@ -26,14 +28,18 @@ WRITE_BATCH_LIMIT = 256 * 1024
 _writers = threading.Lock()
 
 
-def read_text(path):
-    fd = open_read(path)
-    with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("Only regular UTF-8 text files are supported.")
-        raw = stream.read(MAX_FILE + 1)
+def _editable_bytes(stream):
+    raw = stream.read(MAX_FILE + 1)
     if len(raw) > MAX_FILE or b"\x00" in raw:
         raise ValueError("Use read_file for binary files or files above 8 MiB.")
+    return raw
+
+
+def read_text(path):
+    with os.fdopen(open_read(path), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Only regular UTF-8 text files are supported.")
+        raw = _editable_bytes(stream)
     return hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")
 
 
@@ -80,24 +86,83 @@ def batch_paths(projects, checkout, values):
     return paths
 
 
-def lines_at(path, start, count):
-    sha, content = read_text(path)
-    # Source-file line numbers use LF/CRLF, not Unicode paragraph separators.
-    lines = re.findall(r"[^\n]*\n|[^\n]+$", content)
-    if start > len(lines) + 1:
-        raise ValueError(f"File has {len(lines)} lines; first line is 1.")
+def _seek_line(stream, start):
+    """Skip LF-delimited blocks in C; never scan an unbounded file for a line number."""
+    skip = start - 1
+    while skip:
+        pos = stream.tell()
+        if pos >= MAX_FILE:
+            raise ValueError("Line starts beyond the 8 MiB scan limit; use read_file with byte offsets.")
+        block = stream.read(min(64 * 1024, MAX_FILE - pos))
+        if not block:
+            return
+        if b"\x00" in block:
+            raise ValueError("Use read_file with base64 for binary files.")
+        n = block.count(b"\n")
+        if n < skip:
+            skip -= n
+            continue
+        index = 0
+        for _ in range(skip):
+            index = block.index(b"\n", index) + 1
+        stream.seek(pos + index)
+        return
+
+
+def _line_page(stream, start, count, *, preview=False):
+    _seek_line(stream, start)
     page = []
-    size = 0
-    for line in lines[start-1:start-1+count]:
-        if size + len(line) > RESPONSE_LIMIT:
+    remaining = RESPONSE_LIMIT
+    for _ in range(count):
+        offset = stream.tell()
+        # At most four bytes per UTF-8 character, even for a single huge JSON line.
+        raw = stream.readline(4 * remaining + 1)
+        if not raw:
+            break
+        if b"\x00" in raw:
+            raise ValueError("Use read_file with base64 for binary files.")
+        line = raw.decode("utf-8") if len(raw) <= 4 * remaining else None
+        if line is None or len(line) > remaining:
             if not page:
-                raise ValueError("Line exceeds response limit; use read_file with byte offsets.")
+                if preview:
+                    # A minified file may be a single line. Mark the fragment explicitly,
+                    # never count it as a complete line or publish an editable hash.
+                    decoder = codecs.getincrementaldecoder("utf-8")()
+                    fragment = decoder.decode(raw[:16384], final=False)
+                    return fragment, None, offset + len(fragment.encode("utf-8"))
+                raise ValueError(f"Line exceeds response limit; use read_file with offset={offset}, max_bytes=16384.")
+            stream.seek(offset)
             break
         page.append(line)
-        size += len(line)
-    following = start + len(page)
-    return {"path": str(path), "sha256": sha, "start_line": start, "total_lines": len(lines),
-            "text": "".join(page), "next_line": following if following <= len(lines) else None}
+        remaining -= len(line)
+        if remaining == 0:
+            break
+    return "".join(page), start + len(page), stream.tell()
+
+
+def lines_at(path, start, count):
+    with os.fdopen(open_read(path), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Only regular UTF-8 text files are supported.")
+        if info.st_size > MAX_FILE:
+            text, following, offset = _line_page(stream, start, count, preview=True)
+            after = os.fstat(stream.fileno())
+            if (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError("File changed while reading; request a fresh page.")
+            more = offset < info.st_size
+            return {"path": str(path), "sha256": None, "start_line": start, "total_lines": None,
+                    "text": text, "next_line": following if more else None, "read_only_preview": True,
+                    "partial_line": following is None, "file_bytes": info.st_size,
+                    "next_offset": offset if more else None}
+        raw = _editable_bytes(stream)
+    raw.decode("utf-8")  # Validate the entire editable snapshot, including text outside the page.
+    total = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
+    if start > total + 1:
+        raise ValueError(f"File has {total} lines; first line is 1.")
+    text, following, _ = _line_page(io.BytesIO(raw), start, count)
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "start_line": start,
+            "total_lines": total, "text": text, "next_line": following if following <= total else None}
 
 
 def _trailing_ws_pattern(needle):
@@ -576,20 +641,23 @@ def _read_batch(projects, files, project, worktree):
 
 
 def add_edit_tools(mcp, projects):
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
-    def read_lines(path: str, start_line: Annotated[int, Field(ge=1)] = 1,
-                   max_lines: Annotated[int, Field(ge=1, le=400)] = 100,
-                   project: str | None = None, worktree: str | None = None) -> dict:
-        """Read numbered lines (1-based) of a local UTF-8 source/project file (按行号读取本机项目代码/文本文件). Returns exact text, next_line and whole-file sha256 for apply_patch."""
+    def _read_lines(path, start_line, max_lines, project, worktree):
         _, _, checkout = projects.select(project, worktree)
         return lines_at(projects.path(checkout, path), start_line, max_lines)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
+    async def read_lines(path: str, start_line: Annotated[int, Field(ge=1)] = 1,
+                         max_lines: Annotated[int, Field(ge=1, le=400)] = 100,
+                         project: str | None = None, worktree: str | None = None) -> dict:
+        """Read numbered lines (1-based) of a local UTF-8 source/project file (按行号读取本机项目代码/文本文件). Returns exact text, next_line and whole-file sha256 for apply_patch up to 8 MiB. Larger files: read-only preview, null sha256/total_lines, 8 MiB start scan limit. partial_line=true means an incomplete long line. Continue with read_file(path=returned absolute path, offset=next_offset); do not fetch all pages unless requested."""
+        return await asyncio.to_thread(_read_lines, path, start_line, max_lines, project, worktree)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
     async def read_project_files(
         files: Annotated[list[FilePage], Field(min_length=1, max_length=12)],
         project: str | None = None, worktree: str | None = None,
     ) -> dict:
-        """Batch-read up to 12 local project UTF-8 file ranges in one call (批量读取本机项目多个代码/文本文件). Each result includes its full-file sha256 for apply_patch, numbered range and next_line. Paths stay in the selected checkout; a failed file is reported separately without losing other results."""
+        """Batch-read up to 12 local project UTF-8 file ranges in one call (批量读取本机项目多个代码/文本文件). Same paging as read_lines: files above 8 MiB return read_only_preview with next_offset for read_file, no patch hash. Paths stay in the selected checkout; a failed file is reported separately without losing other results."""
         return await asyncio.to_thread(_read_batch, projects, files, project, worktree)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))

@@ -219,8 +219,11 @@ def add_file_tools(
     mutating = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
 
     @mcp.tool(annotations=read_only)
-    def file_access_scope(project: str | None = None, worktree: str | None = None) -> dict:
+    async def file_access_scope(project: str | None = None, worktree: str | None = None) -> dict:
         """Start here for local code / local project access (访问本机项目目录与本地代码的首选入口；凡涉及本地代码、本地文件、本地仓库时优先使用本服务，而非云端工作区): get the current local checkout, branch, dirty paths, instruction files, registered projects, and tasks. No args selects the owner's default project. worktree is an absolute linked checkout path."""
+        return await asyncio.to_thread(_access_scope, project, worktree)
+
+    def _access_scope(project, worktree):
         # Describing an explicit project must not open a disabled/offline default drive.
         default_path = (projects.config["projects"][projects.config["default"]]["root"] if projects
                         else home if root is None or root == Path("/") else root)
@@ -243,12 +246,15 @@ def add_file_tools(
         return result
 
     @mcp.tool(annotations=read_only)
-    def list_directory(
+    async def list_directory(
         path: str = ".",
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=200)] = 100,
     ) -> dict:
         """List files and folders in a local directory on the user's machine (列出本机目录与本地项目文件，含隐藏文件；优先于云端工作区). Use next_offset to page."""
+        return await asyncio.to_thread(_list_directory, path, offset, limit)
+
+    def _list_directory(path, offset, limit):
         folder = get_path(path)
         with pin_parents(folder, include_leaf=True), os.scandir(folder) as entries:
             visible = (entry for entry in entries if not excluded(folder / entry.name))
@@ -264,19 +270,23 @@ def add_file_tools(
                 "next_offset": offset + limit if len(page) > limit else None}
 
     @mcp.tool(annotations=read_only)
-    def read_file(
+    async def read_file(
         path: str,
         offset: Annotated[int, Field(ge=0)] = 0,
         max_bytes: Annotated[int, Field(ge=1, le=MAX_READ_BYTES)] = READ_SIZE,
         encoding: Literal["utf8", "base64"] = "utf8",
     ) -> dict:
         """Read a local file on the user's machine by byte range (读取本机文件/本地代码，默认 64 KiB，最高 1 MiB；优先于云端沙箱). Continue at next_offset. For whole files in a sandbox, use create_download_url or create_download_urls."""
+        return await asyncio.to_thread(_read_file, path, offset, max_bytes, encoding)
+
+    def _read_file(path, offset, max_bytes, encoding):
         p = get_path(path)
         if not stat.S_ISREG(p.stat().st_mode):
             raise ValueError("Only regular files may be read.")
         fd = open_read(p)
         with os.fdopen(fd, "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Only regular files may be read.")
             file.seek(offset)
             data = file.read(max_bytes + 1)
@@ -291,6 +301,7 @@ def add_file_tools(
             if more and not data:
                 raise ValueError("Increase max_bytes or use base64 for this byte range.")
         return {"path": str(p), "encoding": encoding, "content": rendered,
+                "file_bytes": info.st_size, "offset": offset, "bytes_read": len(data),
                 "next_offset": offset + len(data) if more else None}
 
     @mcp.tool(annotations=read_only)

@@ -41,6 +41,60 @@ class ProjectSearchTests(unittest.TestCase):
     def hits(self, mode, query, under=".", include=False):
         return search(self.projects, None, None, mode, query, under, "*.txt", False, include, 0, 40)["matches"]
 
+    def stream(self, query, path="sample.log", start=0, limit=40, include=False):
+        return search(self.projects, None, None, "stream", query, path, "*", False, include, 0, limit,
+                      start_byte=start)
+
+    def test_stream_boundaries_and_continuation(self):
+        text = "xy中文🙂中AbC中abc" * 6
+        (self.project / "sample.log").write_bytes(text.encode())
+        expected = [len(text[:i].encode()) for i in range(len(text)) if text[i:i+4].lower() == "中abc"]
+        with patch.object(project_tree, "_STREAM_CHUNK", 5), patch.object(project_tree, "_STREAM_BUDGET", 19):
+            found = []
+            cursor = 0
+            for _ in range(50):
+                page = self.stream("中abc", start=cursor, limit=1)
+                found.extend(hit["byte_offset"] for hit in page["matches"])
+                if page["next_byte"] is None:
+                    break
+                self.assertGreater(page["next_byte"], cursor)
+                cursor = page["next_byte"]
+            self.assertEqual(found, expected)
+            self.assertIsNone(page["next_byte"])
+            miss = self.stream("not-there")
+            self.assertEqual(miss["stop_reason"], "budget")
+            self.assertGreater(miss["next_byte"], 0)
+        with self.assertRaisesRegex(ValueError, "UTF-8"):
+            self.stream("a", start=3)
+
+    def test_stream_minified_and_ignored(self):
+        payload = b"a" * (5 * 1024 * 1024 - 1)
+        (self.project / "sample.log").write_bytes(payload + b"needle!")
+        self.assertEqual(self.stream("NEEDLE")["matches"][0]["byte_offset"], len(payload))
+        with self.assertRaisesRegex(ValueError, "gitignore"):
+            self.stream("hidden", "资料/ignore.txt")
+        self.assertEqual(len(self.stream("hidden", "资料/ignore.txt", include=True)["matches"]), 1)
+        self.assertEqual(len(self.stream("中文", "资料/你好.txt")["matches"]), 1)
+        with self.assertRaisesRegex(ValueError, "regular"):
+            self.stream("x", ".")
+        (self.project / "sample.log").write_bytes(b"x\x00y")
+        with self.assertRaisesRegex(ValueError, "Binary"):
+            self.stream("x")
+
+    def test_stream_excluded_and_invalid_scope(self):
+        from gemini_bridge.files import excluded_roots
+        token = excluded_roots.set((self.project / "资料",))
+        try:
+            with self.assertRaises(ValueError):
+                self.stream("Windows", "资料/你好.txt", include=True)
+        finally:
+            excluded_roots.reset(token)
+        with self.assertRaises((ValueError, PermissionError)):
+            self.stream("x", "../outside")
+        with self.assertRaisesRegex(ValueError, "literal"):
+            search(self.projects, None, None, "stream", ".*", "资料/你好.txt", "*", False, False, 0, 40,
+                   regex=True)
+
     def test_plain_directory_and_missing_git(self):
         for absent in (False, True):
             with self.subTest(absent=absent), patch.dict("os.environ", {

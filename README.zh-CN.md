@@ -1,5 +1,7 @@
 # Gemini Bridge
 
+> **R2 优化版**基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4（MIT）。下方的一键安装下载的是上游版。请参考 [R2 构建与验证](docs/R2.md)。
+
 [English](README.md) | **简体中文**
 
 让 Gemini 网页与官方 Gemini 桌面客户端在你的 **Linux、macOS 或 Windows** 电脑上读项目、改文件和运行命令。你可以在对话中查看改动、批准一次，或停止正在运行的本机命令。

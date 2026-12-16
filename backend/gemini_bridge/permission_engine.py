@@ -321,6 +321,16 @@ class Permissions:
                     registered.append(project)
         return {"drive_roots_allowed": allowed, "registered_projects": registered, "disabled_projects": disabled}
 
+    async def _resolve_scope(self, cid, name, args):
+        # Reading can involve worktree enumeration for each registered repository.
+        # Preserve contextvars and re-resolve at execution time; never cache grants.
+        if name in {"file_access_scope", "list_directory", "read_file", "read_lines",
+                    "read_project_files", "read_image", "search_files"}:
+            scope = await asyncio.to_thread(self.resolver.resolve, cid, name, args)
+            self.identity(cid)
+            return scope
+        return self.resolver.resolve(cid, name, args)
+
     async def _snapshot_call(self, cid, name, arguments, *, session=None):
         lang = self.store.language()
         tool = self.mcp._tool_manager.get_tool(name)
@@ -361,7 +371,7 @@ class Permissions:
         if bound_project and "project" in a and a["project"] is None:
             a["project"] = bound_project
         try:
-            scope = self.resolver.resolve(cid, name, a)
+            scope = await self._resolve_scope(cid, name, a)
         except (OSError, ValueError) as exc:
             with self.store.tx() as db:
                 self.store.event(
@@ -508,6 +518,13 @@ class Permissions:
         self.store.bind_local_job(self.instance, call_id, approval_id, cid)
         self.local_jobs[call_id] = (stop, state)
 
+    def report_search_progress(self, position, size):
+        # Called from the scan thread; no file contents or query in the live update.
+        call_id, _, _ = executing_job.get()
+        _, scope, _ = active_call.get()
+        label = f"{position / 2**20:.1f}/{size / 2**20:.1f} MiB · {Path(scope.targets[0]).name}"
+        self.store.update_search_summary(self.instance, call_id, label[:96])
+
     async def monitor_jobs(self):
         while True:
             if self.local_jobs:
@@ -553,6 +570,8 @@ class Permissions:
             text = " ".join([sub, *extra]).strip()
             if text:
                 return text[:96]
+        if name == "search_files" and args.get("mode") == "stream":
+            return Path(scope.targets[0]).name[:96]
         if name in ("search_files", "list_windows"):
             q = str((args or {}).get("query") or "").strip()
             if q:
@@ -566,6 +585,10 @@ class Permissions:
             if target:
                 parts = [p for p in target.replace("\\", "/").split("/") if p]
                 short = "/".join(parts[-2:]) if len(parts) > 2 else target
+                if (name == "read_lines" and "start_line" in args) or (name == "read_file" and "offset" in args):
+                    position = (f"L{args['start_line']}" if name == "read_lines"
+                                else f"+{args['offset']} B")
+                    return f"{position} · {short}"[:96]
                 return short[:96]
         return None
 
@@ -578,7 +601,7 @@ class Permissions:
 
     async def _execute_bound(self, cid, name, args, scope, revision, signature, approval_id, session=None):
         tool = self.mcp._tool_manager.get_tool(name)
-        current = self.resolver.resolve(cid, name, args)
+        current = await self._resolve_scope(cid, name, args)
         if current != scope:
             raise PermissionError(self._text("permission.operation_target_changed"))
         with self.store.tx() as db:
@@ -655,6 +678,10 @@ class Permissions:
         exclusions = excluded_roots.set(scope.excluded_roots)
         try:
             raw = await tool.run(args)
+            if name == "search_files" and args.get("mode") == "stream" and not raw.get("interrupted_by_owner"):
+                # Recheck project, session and connection before returning file excerpts.
+                validate_publish(Path(scope.targets[0]))
+                self.report_search_progress(raw["start_byte"] + raw["scanned_bytes"], raw["file_bytes"])
         finally:
             excluded_roots.reset(exclusions)
             reply_session.reset(binding)
@@ -761,7 +788,7 @@ class Permissions:
         try:
             self.identity(cid)
             args = json.loads(row["args"])
-            scope = self.resolver.resolve(cid, name, args)
+            scope = await self._resolve_scope(cid, name, args)
             lang = self.store.language()
             signature, _ = await asyncio.to_thread(preview, name, args, scope, lang=lang)
             with self.store.tx() as db:

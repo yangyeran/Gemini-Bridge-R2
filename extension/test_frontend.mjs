@@ -845,6 +845,7 @@ function makeDoc(...cards) {
   await overlay.refresh(false);
   shell = getShell();
   assert.ok(shell.querySelector(".gb-bar-live")?.textContent.includes("批量读取项目文件"), "旧后端未绑定会话的调用仍应显示");
+  assert.match(shell.querySelector(".gb-bar-live").textContent, /执行中.*\d+s/);
   assert.equal(shell.querySelector(".gb-stop-pill"), null, "不可停止调用不应渲染停止按钮");
 
   mockDash = {
@@ -918,12 +919,55 @@ function makeDoc(...cards) {
     ...mockDash,
     pendingCount: 0,
     activeCalls: [],
-    lastToolCall: { id: "unscoped_finish", action: "read_project_files", summary: "unscoped.txt", createdAt: new Date().toISOString() },
+    lastToolCall: { id: "unscoped_finish", action: "read_project_files", status: "failed", summary: "unscoped.txt", createdAt: new Date().toISOString() },
   };
   await overlay.refresh(false);
   assert.ok(getShell().querySelector(".gb-bar-live")?.textContent.includes("unscoped.txt"));
+  assert.ok(getShell().querySelector(".gb-bar-live").textContent.includes("失败"));
   navigate(currentPath);
   assert.ok(getShell().querySelector(".gb-bar-live")?.textContent.includes("unscoped.txt"));
+
+  await overlay.refresh(false); // Wait for the refresh started by navigate().
+  const originalGetDashboard = transport.getDashboard;
+  const originalTimer = globalThis.setTimeout;
+  let deadline;
+  try {
+    transport.getDashboard = () => new Promise(() => {});
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      if (delay === 8000) { deadline = callback; return; }
+      return originalTimer(callback, delay, ...args);
+    };
+    const blocked = overlay.refresh(false);
+    deadline();
+    await blocked;
+  } finally {
+    transport.getDashboard = originalGetDashboard;
+    globalThis.setTimeout = originalTimer;
+  }
+  mockDash = { ...mockDash, activeCalls: [{ id: "recovered", action: "read_lines", summary: "recovered.txt" }] };
+  await overlay.refresh(false);
+  assert.ok(getShell().querySelector(".gb-bar-live")?.textContent.includes("recovered.txt"));
+
+  overlay.openDrawer("records");
+  const live = () => topHost._shadow.querySelector(".gb-live-records");
+  const scan = { id: "scan-1", action: "search_files", sessionPath: currentPath,
+    startedAt: new Date().toISOString(), summary: "2.0/64.0 MiB · log.txt", stoppable: true };
+  mockDash = { ...mockDash, activeCalls: [scan, { ...foreignCall, summary: "hidden-other-tab" }] };
+  await overlay.refresh(false);
+  assert.ok(live().textContent.includes("2.0/64.0 MiB"));
+  assert.ok(!live().textContent.includes("hidden-other-tab"));
+  assert.match(live().querySelector(".gb-local-timing").textContent, /本机查询 \d+ ms/);
+  scan.summary = "6.0/64.0 MiB · log.txt";
+  await captureLivePoll(livePoll.callback);
+  assert.ok(live().textContent.includes("6.0/64.0 MiB"), "same ID should update live scan progress");
+  assert.equal(live().querySelector("button").getAttribute("data-call-id"), "scan-1");
+  const listHistory = transport.listActivity;
+  transport.listActivity = async () => { throw new Error("temporary failure"); };
+  await overlay.refresh(false);
+  assert.ok(topHost._shadow.textContent.includes("历史记录刷新失败"));
+  transport.listActivity = listHistory;
+  await overlay.refresh(false);
+  assert.ok(!topHost._shadow.textContent.includes("历史记录刷新失败"));
 
   overlay.destroy();
 }

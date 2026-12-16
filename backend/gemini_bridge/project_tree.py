@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -104,6 +105,8 @@ def filesystem_files(projects, checkout, folder, include_ignored):
                 kept.append(name)
                 rules_by_directory[path] = rules
         dirs[:] = kept
+        if folder.parent == base and folder.name in names and not ignored(folder):
+            yield folder
         if base.is_relative_to(folder):
             for name in sorted(names):
                 if name.casefold() != ".git" and not ignored(base / name):
@@ -111,7 +114,7 @@ def filesystem_files(projects, checkout, folder, include_ignored):
 
 
 def files_under(projects, checkout, folder, ignored=False):
-    if not folder.is_dir():
+    if not folder.is_dir() and not folder.is_file():
         raise ValueError("Search scope must be a directory.")
     if not ignored:
         rel = folder.relative_to(checkout).as_posix()
@@ -259,10 +262,110 @@ def _compile_search_pattern(query: str, *, regex: bool, case_sensitive: bool) ->
         raise ValueError(f"Invalid regular expression: {exc}") from exc
 
 
+# Stream a single named file, never recursively raise the directory search limit.
+_STREAM_CHUNK = 256 * 1024
+_STREAM_BUDGET = 128 * 1024 * 1024
+_STREAM_SECONDS = 6.0
+
+
+class StreamControl:
+    def __init__(self, permissions=None):
+        self.stopped = threading.Event()
+        self.status = "running"
+        self.permissions = permissions
+        self.next_report = time.monotonic() + 0.5
+
+    async def stop(self):
+        self.stopped.set()
+
+    def report(self, position, size):
+        now = time.monotonic()
+        if self.permissions and now >= self.next_report:
+            self.next_report = now + 0.75
+            self.permissions.report_search_progress(position, size)
+
+
+def _stream_search(projects, checkout, path, query, case_sensitive, include_ignored, limit, start_byte, control):
+    if excluded(path) or not path.is_file():
+        raise ValueError("Set under to one permitted, regular UTF-8 project file for stream mode.")
+    if not include_ignored and path not in files_under(projects, checkout, path):
+        raise ValueError("File not in the project listing. Check .gitignore and include_ignored.")
+    rel = path.relative_to(checkout).as_posix()
+    pattern = _compile_search_pattern(query, regex=False, case_sensitive=case_sensitive)
+    matches = []
+    with regular_at(checkout, path) as (stream, _):
+        before = os.fstat(stream.fileno())
+        size = before.st_size
+        if start_byte > size:
+            raise ValueError("start_byte exceeds file size.")
+        end = min(size, start_byte + _STREAM_BUDGET)
+        deadline = time.monotonic() + _STREAM_SECONDS
+        pos = start_byte
+        reason = "eof"
+        while pos < size:
+            if control.stopped.is_set():
+                reason = "stopped"
+                break
+            if pos >= end or (pos > start_byte and time.monotonic() >= deadline):
+                reason = "budget"
+                break
+            # Re-read a small suffix at the next boundary. Commit only start
+            # positions with sufficient lookahead for a complete literal match.
+            stream.seek(pos)
+            count = min(size - pos, _STREAM_CHUNK + 4 * max(220, len(query)))
+            raw = stream.read(count)
+            if len(raw) != count:
+                raise ValueError("File changed during search; restart the scan.")
+            if b"\x00" in raw:
+                raise ValueError("Binary data in stream; use read_file with base64.")
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            try:
+                text = decoder.decode(raw, final=pos + count == size)
+            except UnicodeDecodeError as exc:
+                raise ValueError("Stream requires UTF-8. Use next_byte for a valid continuation.") from exc
+            # Decode the prefix without splitting a multibyte character.
+            step = min(_STREAM_CHUNK, end - pos)
+            while step < count and raw[step] & 0xC0 == 0x80:
+                step += 1
+            consumed = step
+            for hit in pattern.finditer(text):
+                byte = len(text[:hit.start()].encode("utf-8"))
+                if byte >= step:
+                    break
+                left = max(0, hit.start() - 70)
+                matches.append({"path": rel, "byte_offset": pos + byte,
+                                "excerpt": text[left:left + 220]})
+                consumed = max(consumed, len(text[:hit.end()].encode("utf-8")))
+                if len(matches) == limit:
+                    consumed = len(text[:hit.end()].encode("utf-8"))
+                    reason = "limit" if pos + consumed < size else "eof"
+                    break
+            pos += consumed
+            control.report(pos, size)
+            if len(matches) == limit:
+                break
+        after = os.fstat(stream.fileno())
+        if (size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("File changed during search; restart the scan.")
+    interrupted = control.stopped.is_set()
+    return {"checkout": str(checkout), "mode": "stream", "matches": [] if interrupted else matches,
+            "start_byte": start_byte, "file_bytes": size, "scanned_bytes": pos - start_byte,
+            "next_byte": pos if not interrupted and pos < size else None,
+            "stop_reason": "stopped" if interrupted else reason, "files_skipped_so_far": 0,
+            **({"interrupted_by_owner": True, "state": "interrupted"} if interrupted else {})}
+
+
 def search(projects, project, worktree, mode, query, under, glob, case_sensitive, include_ignored, offset, limit,
-           regex=False, group_by_file=False):
+           regex=False, group_by_file=False, start_byte=0, control=None):
     _, _, checkout = projects.select(project, worktree)
     folder = checked_path(projects, checkout, under)
+    if mode == "stream":
+        if regex or group_by_file or offset or glob != "*" or not query:
+            raise ValueError("Stream mode uses a nonempty literal, under=file and start_byte; omit regex, group_by_file, glob and offset.")
+        return _stream_search(projects, checkout, folder, query, case_sensitive, include_ignored,
+                              limit, start_byte, control or StreamControl())
+    if start_byte or not folder.is_dir():
+        raise ValueError("Use mode=stream for a single file or start_byte; directory search requires a folder.")
     needle = query if case_sensitive else query.casefold()
     filt = glob if case_sensitive else glob.casefold()
     pattern = _compile_search_pattern(query, regex=regex, case_sensitive=case_sensitive)
@@ -365,13 +468,28 @@ def search(projects, project, worktree, mode, query, under, glob, case_sensitive
 def add_search(mcp, projects):
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
     async def search_files(query: Annotated[str, Field(min_length=1, max_length=512)],
-                           mode: Literal["name", "text"] = "name", under: str = ".", glob: str = "*",
+                           mode: Literal["name", "text", "stream"] = "name", under: str = ".", glob: str = "*",
                            case_sensitive: bool = False, include_ignored: bool = False,
                            offset: Annotated[int, Field(ge=0)] = 0, limit: Annotated[int, Field(ge=1, le=120)] = 40,
                            project: str | None = None, worktree: str | None = None,
-                           regex: bool = False, group_by_file: bool = False) -> dict:
-        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex (when regex=true); text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true in text mode to aggregate one summary per matching file (path, match_count, first_line, first_column, excerpt). Filter by under/glob. Without Git or outside a repository, walks the project using local .gitignore rules. Set include_ignored=true to also scan ignored outputs. Never follows symlinks."""
-        return await asyncio.to_thread(
-            search, projects, project, worktree, mode, query, under, glob,
-            case_sensitive, include_ignored, offset, limit, regex, group_by_file,
-        )
+                           regex: bool = False, group_by_file: bool = False,
+                           start_byte: Annotated[int, Field(ge=0)] = 0) -> dict:
+        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex; text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true for one summary per matching file. Filter directories by under/glob. For a known large log or minified UTF-8 file use mode=stream, under=one exact file path, query=literal. Stream returns non-overlapping byte_offset hits and excerpts, up to ~128 MiB or ~6 seconds per page. If next_byte is not null, search is incomplete: pass it as start_byte to continue, not offset. No regex, glob or grouping in stream mode. Respects .gitignore unless include_ignored=true. Never follows symlinks."""
+        permissions = getattr(mcp, "permissions", None)
+        control = StreamControl(permissions) if mode == "stream" else None
+        if control and permissions:
+            permissions.bind_job(control.stop, lambda: control.status)
+        try:
+            result = await asyncio.to_thread(
+                search, projects, project, worktree, mode, query, under, glob,
+                case_sensitive, include_ignored, offset, limit, regex, group_by_file, start_byte, control,
+            )
+            if control:
+                if control.stopped.is_set():
+                    control.status = "interrupted"
+                    return {"mode": "stream", "matches": [], "state": "interrupted", "interrupted_by_owner": True}
+                control.status = "succeeded"
+            return result
+        finally:
+            if control:
+                control.stopped.set()
