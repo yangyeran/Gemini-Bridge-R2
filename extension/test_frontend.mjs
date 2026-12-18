@@ -1060,6 +1060,7 @@ function makeDoc(...cards) {
   assert.equal(bar.getAttribute("data-island"), "true", "首页应处于顶部灵动岛态");
   assert.equal(bar.getAttribute("data-island-compact"), "true", "首页空闲时灵动岛应默认收拢");
   const brandEl = bar.querySelector(".gb-brand-pill");
+  assert.match(bar.querySelector(".gb-island-identity").textContent, /已配对|Paired/);
   const extraEl = bar.querySelector(".gb-island-extra");
   assert.equal(brandEl?.querySelector("img"), null, "收拢灵动岛不应渲染项目图标");
   assert.equal(brandEl.textContent.trim(), "Gemini Bridge", `品牌区应严格为名称（不含图标与状态点），实际: ${brandEl.textContent}`);

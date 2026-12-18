@@ -1,4 +1,18 @@
 import assert from "node:assert/strict";
+import { bridgeLinkNotice, bridgeLinkState } from "./src/bridge_overlay.js";
+
+const local = { service: { state: "ready" }, enforcement: "active", connections: [] };
+const paired = { ...local, connections: [{ id: "test" }] };
+const offline = { ...paired, service: { state: "offline" } };
+assert.equal(bridgeLinkState(offline), "");
+assert.equal(bridgeLinkState({ ...paired, enforcement: "not_installed" }), "");
+assert.equal(bridgeLinkNotice(null, local), "overlay.linkWaiting");
+assert.equal(bridgeLinkNotice(null, paired), "overlay.linkPaired");
+assert.equal(bridgeLinkNotice(local, paired), "overlay.linkPaired");
+assert.equal(bridgeLinkNotice(paired, { ...paired }), "");
+assert.equal(bridgeLinkNotice(paired, offline), "");
+assert.equal(bridgeLinkNotice(offline, paired, true), "overlay.linkRestored");
+assert.equal(bridgeLinkNotice(paired, local), "overlay.linkWaiting");
 import { HOST, getDashboard, decideApproval } from "./src/api.js";
 
 const ports = [];

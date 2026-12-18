@@ -2237,6 +2237,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
 }
 
+.gb-island-identity { display:inline-flex; align-items:center; gap:7px; flex:none; white-space:nowrap; font-size:12px; }
 .gb-bar[data-island="true"] .gb-brand-pill {
   gap: 7px;
   margin-right: 0;
@@ -5268,6 +5269,18 @@ export function isExtensionContextInvalidated(err) {
   return /extension context invalidated|context invalidated/i.test(String(msg));
 }
 
+export function bridgeLinkState(dash) {
+  if (dash?.service?.state !== "ready" || dash.enforcement !== "active") return "";
+  return dash.connections?.length ? "paired" : "local";
+}
+
+export function bridgeLinkNotice(before, after, recovering) {
+  const next = bridgeLinkState(after);
+  if (!next || next === bridgeLinkState(before)) return "";
+  if (next === "local") return "overlay.linkWaiting";
+  return recovering ? "overlay.linkRestored" : "overlay.linkPaired";
+}
+
 export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode = "closed" }) {
   const state = {
     theme,
@@ -5853,8 +5866,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (state.drawerTab === "settings") renderTop();
   });
 
-  function showToast(text, tone = "info") {
-    state.toast = { text, tone };
+  function showToast(text, tone = "info", linkNotice = false) {
+    state.toast = { text, tone, linkNotice };
     renderTop();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -6823,7 +6836,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const bar = bottomRoot.querySelector(".gb-bar");
     const domCompact = bar?.getAttribute("data-island-compact") === "true";
     const isCompact = forceCompact || domCompact;
-    const brandEl = bar?.querySelector(".gb-brand-pill");
+    const brandEl = bar?.querySelector(".gb-island-identity") || bar?.querySelector(".gb-brand-pill");
     const extraEl = bar?.querySelector(".gb-island-extra");
     let natural = isCompact ? 142 : 344;
     if (brandEl && extraEl) {
@@ -10188,7 +10201,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const stack = el("div", { class: "gb-stack" });
     if (state.toast) {
-      stack.append(el("div", { class: "gb-toast", "data-tone": state.toast.tone, text: state.toast.text }));
+      stack.append(el("div", { class: "gb-toast", role: "status", "data-tone": state.toast.tone, text: state.toast.text }));
     }
     const pickerNode = renderConnectorPickerCard();
     if (pickerNode) stack.append(pickerNode);
@@ -10683,13 +10696,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       "data-s": dotState,
       "data-absorb": dotAbsorbing ? "true" : null,
     });
+    const linkState = svcState === "ready" ? bridgeLinkState(dash) : "";
     const statusTextEl = contextInvalidated
       ? el("span", { style: "color:var(--warn);font-weight:450;", text: tr("overlay.barReloadNeeded") })
       : svcState === "offline"
         ? el("span", { style: "color:var(--warn);font-weight:450;", text: tr("overlay.barOffline") })
         : svcState === "error"
           ? el("span", { style: "color:var(--danger);font-weight:450;", text: tr("overlay.barDisconnected") })
-          : null;
+          : linkState
+            ? el("span", { text: tr(linkState === "paired" ? "overlay.barPaired" : "overlay.barLocal") })
+            : null;
 
     const midExtras = [];
     if (mcpSignal.active && mcpSignal.label) {
@@ -11021,7 +11037,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const brandPill = el("span", { class: "gb-brand-pill", title: brandTitle }, [
         el("span", { text: "Gemini Bridge" }),
       ]);
-      const extraChildren = [statusDotEl, statusTextEl, ...midExtras];
+      const identity = el("span", { class: "gb-island-identity" }, [brandPill, statusDotEl, statusTextEl]);
+      const extraChildren = [...midExtras];
       if (right.children.length > 0) {
         extraChildren.push(el("span", { class: "gb-island-sep", "aria-hidden": "true" }), right);
       }
@@ -11045,7 +11062,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-island-compact": String(islandCompact),
           "data-shuttle-returning": isShuttleReturning ? "true" : null,
         },
-        [brandPill, islandExtra]
+        [identity, islandExtra]
       );
       barNode.addEventListener("click", (ev) => {
         if (barNode.getAttribute("data-island-compact") !== "true") return;
@@ -11739,6 +11756,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (destroyed || seq !== refreshSeq) return;
         state.dashboardMs = Math.max(0, Math.round(performance.now() - beforeRead));
       } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
+      const linkNotice = bridgeLinkNotice(state.dashboard, dash, prevHadError || Boolean(prevServiceState && prevServiceState !== "ready"));
       state.dashboard = dash;
       const timing = topRoot.querySelector(".gb-local-timing");
       if (timing) timing.textContent = localTiming();
@@ -11752,6 +11770,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
       const nextServiceState = dash?.service?.state || "";
+      if (linkNotice && (!state.toast || state.toast.linkNotice)) {
+        showToast(tr(linkNotice), linkNotice === "overlay.linkWaiting" ? "info" : "ok", true);
+      } else if (state.toast?.linkNotice && !bridgeLinkState(dash)) {
+        state.toast = null;
+      }
       const nextSessionRev = currentChatSession(dash)?.revision ?? null;
       if (
         (prevHadError && nextServiceState === "ready") ||
@@ -11847,6 +11870,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.transportError = error?.code === "native_timeout" ? tr("overlay.refreshTimeout")
         : error?.message || tr("overlay.errNotConnected");
       state.dashboard = null;
+      if (state.toast?.linkNotice) state.toast = null;
       state.approvals = [];
       state.activities = [];
       state.activityNextCursor = null;
