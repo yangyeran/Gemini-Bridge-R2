@@ -1,5 +1,7 @@
 # Gemini Bridge
 
+**Windows 用户：** 如果已安装 R3，可双击 `Bridge-Tray.cmd` 使用 [R3.1 托盘守护工具](docs/R3.1.md)。默认不启动公网或登录自启。
+
 > **R3 优化版**基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.9（MIT）。[R3 构建与验证](docs/R3.md)。
 
 [English](README.md) | **简体中文**

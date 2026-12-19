@@ -1,5 +1,7 @@
 # Gemini Bridge
 
+**Windows:** With R3 installed, open `Bridge-Tray.cmd` for the [R3.1 tray supervisor](docs/R3.1.md). Public access and login startup are opt-in.
+
 > **R3** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.9 (MIT). [R3 build and checks](docs/R3.md).
 
 **English** | [简体中文](README.zh-CN.md)
