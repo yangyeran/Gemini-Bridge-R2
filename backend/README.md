@@ -2,10 +2,7 @@
 
 ## Installation
 
-For one-click installation (provisions an isolated Python 3.11+ environment, downloads `cloudflared`, and pre-registers the browser Native Messaging host):
-
-- **Windows (PowerShell)**: `irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex` (set `$env:GEMINI_BRIDGE_WEB = '1'` to include the optional Web Preview plugin).
-- **Linux / macOS**: `curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash` (append `-s -- --web --godot` for optional plugins).
+For R2, use an authenticated checkout of [yangyeran/Gemini-Bridge-R2](https://github.com/yangyeran/Gemini-Bridge-R2) and follow the [source installation steps](../README.md). The inherited bootstrap scripts install upstream, not this private build.
 
 For manual installation from a repository checkout (requires Python 3.11+):
 

@@ -1,6 +1,6 @@
 # Gemini Bridge
 
-> **R2** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4 (MIT). The one-click installer below downloads upstream, not R2. See [R2 build and checks](docs/R2.md).
+> **R2** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4 (MIT). [R2 build and checks](docs/R2.md).
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -10,7 +10,7 @@ Zero port-forwarding and zero VPS required: works out of the box with a free **C
 
 ## Paste to Your Local Agent to Install
 
-> Please install the latest official release of https://github.com/Sword-New-New/Gemini-Bridge using its one-click bootstrap script (`scripts/bootstrap.ps1` on Windows, `scripts/bootstrap.sh` on Linux/macOS). Do not ask me to copy a Chrome Extension ID—v0.2.0+ uses a fixed pre-registered ID. Let me pick a test folder and guide me through pairing with Gemini (if Cloudflare Quick Tunnel hits 429, let it auto-fallback or use `--tunnel-provider localhost.run`). Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
+> Install R2 from the private repository https://github.com/yangyeran/Gemini-Bridge-R2. Check and back up any existing installation, including its extension ID and path. Use authenticated GitHub CLI to fetch main and record the commit. Stop if access fails; never substitute upstream. Build with `node extension/build.mjs` and install the local host from the same checkout using `scripts/install.ps1` (Windows) or `scripts/install.sh` (Linux/macOS). Do not use bootstrap or load duplicate extensions. Preserve existing projects, permissions and pairing. Let me choose a test folder with reads allowed and writes set to ask. Verify a new file is absent before approval and readable after approval. I will confirm public tunnels, login and authorization.
 
 Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
@@ -62,49 +62,21 @@ Supports **Linux, macOS, and Windows**. Optional headless web preview is availab
 
 ---
 
-## One-Click Install (Recommended)
+## Install private R2
 
-No pre-installed Python, Git, PowerShell 7, or `cloudflared` required. The bootstrap script fetches the latest release, provisions an isolated Python 3.11+ environment via `uv`, downloads `cloudflared`, extracts the Chromium extension to a permanent folder, and pre-registers its deterministic Extension ID (no manual 32-character ID copying required).
+Requires Python 3.11+, Node.js, Git and GitHub CLI. Check private access with `gh auth status`. The inherited bootstrap scripts and extension update links target upstream, not R2. Back up existing installations and verify their extension IDs before upgrading. Do not load duplicate extensions.
 
-### Windows (run in regular built-in PowerShell)
-
-```powershell
-irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
-```
-
-By default on Windows, this installs the **Desktop Companion + Desktop shortcut + `cloudflared` + pre-registered Chromium extension** (`%LOCALAPPDATA%\GeminiBridge\extension\chromium`):
-- **Official Windows Gemini desktop client**: Double-click the **Gemini Bridge** Desktop shortcut to add a project folder, start the tunnel, and copy the `/mcp` URL—no browser extension required.
-- **Chrome / Edge / Brave web UI**: Open `chrome://extensions` (or `edge://extensions`) → enable **Developer mode** → **Load unpacked** → select `%LOCALAPPDATA%\GeminiBridge\extension\chromium` (the Extension ID is already pre-registered).
-- Optional plugins: set `$env:GEMINI_BRIDGE_WEB = '1'` before running the command above; pin a specific tag with `$env:GEMINI_BRIDGE_VERSION = 'v0.2.4'`.
-
-### Linux / macOS
+### 0. First checkout
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash
-```
-
-With optional plugins:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
-```
-
----
-
-## Manual Installation
-
-### 0. Get the Local Service
-
-Requires **Python 3.11+**. Download the matching source archive and browser extension asset from [Releases](https://github.com/Sword-New-New/Gemini-Bridge/releases), extract it, and enter the directory containing `scripts/`. For development, clone the repo:
-
-```bash
-git clone https://github.com/Sword-New-New/Gemini-Bridge.git
-cd Gemini-Bridge
+gh repo clone yangyeran/Gemini-Bridge-R2 -- --branch main
+cd Gemini-Bridge-R2
+git rev-parse HEAD
 ```
 
 ### 1. Install the Browser Extension
 
-For Chromium-based browsers, extract `gemini-bridge-chromium.zip` from Releases into a permanent folder and load it below. Node.js is only required when building from source:
+Build the R2 extension from the repository root:
 
 ```bash
 node extension/build.mjs
@@ -114,10 +86,10 @@ Build outputs are written to `dist/`:
 
 - **Chrome / Edge / Brave**:
   1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-  2. Click **Load unpacked** and select the extracted folder (or `dist/chromium/` when building from source).
+  2. Click **Load unpacked** and select `dist/chromium/`.
   3. The Extension ID is fixed (`emacdnjklablpggjeffmmnmjpfdjieal`) via `manifest.chromium.json` and pre-registered automatically by the install scripts—**no manual ID copying required** (only pass `-ChromeId` / `--chrome-id` if you customized the manifest key).
 - **Firefox**:
-  - Daily use: Download the Mozilla-signed `.xpi` from Releases and drag it into Firefox to install.
+  - Upstream signed packages do not include R2 changes.
   - Development: Run `web-ext run --source-dir dist/firefox --start-url https://gemini.google.com/app`.
 
 ### 2. Install the Local Service & Register Native Messaging
@@ -196,7 +168,7 @@ On an interactive Windows desktop, `list_windows` enumerates visible, non-minimi
 
 The core ships without browser-engine or game-engine dependencies. Enable plugins on demand:
 
-- **Web Preview & Screenshots (`plugins/web`)**: Install with `--web` on Linux/macOS (`-Web` on Windows `install.ps1`, or `$env:GEMINI_BRIDGE_WEB = '1'` with `bootstrap.ps1`) to enable `web_screenshot`, `web_open`, `web_interact`, and `web_close`. Runs a sandboxed headless Chromium restricted strictly to same-origin local loopback URLs (blocking cross-port, external, and `file://` navigation), returning crisp WebP screenshots plus console, page, and network errors. See [plugins/web/README.md](plugins/web/README.md).
+- **Web Preview & Screenshots (`plugins/web`)**: Install with `--web` on Linux/macOS (`-Web` on Windows `install.ps1`) to enable `web_screenshot`, `web_open`, `web_interact`, and `web_close`. Runs a sandboxed headless Chromium restricted strictly to same-origin local loopback URLs (blocking cross-port, external, and `file://` navigation), returning crisp WebP screenshots plus console, page, and network errors. See [plugins/web/README.md](plugins/web/README.md).
 - **Godot Playtesting & Inspection (`plugins/godot`)**: Install with `--godot` to launch isolated Godot sessions, send bounded input sequences, capture screenshots/clips, and inspect runtime state. See [plugins/godot/README.md](plugins/godot/README.md).
 
 After installing a plugin and restarting `gemini-bridge`, its three-state permission switch appears automatically under *More Settings*.

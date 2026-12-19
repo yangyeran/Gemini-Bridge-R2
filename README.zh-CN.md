@@ -1,6 +1,6 @@
 # Gemini Bridge
 
-> **R2 优化版**基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4（MIT）。下方的一键安装下载的是上游版。请参考 [R2 构建与验证](docs/R2.md)。
+> **R2 优化版**基于 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4（MIT）。[R2 构建与验证](docs/R2.md)。
 
 [English](README.md) | **简体中文**
 
@@ -8,7 +8,7 @@
 
 ## 复制给本机 Agent 安装
 
-> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对（如果 Cloudflare 临时隧道 429，直接用内置自动降级或 `--tunnel-provider localhost.run`）。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
+> 请帮我安装私有仓库 https://github.com/yangyeran/Gemini-Bridge-R2 的 R2 版。先检查本机是否已有 Bridge，记录版本、扩展 ID 和安装目录，备份后再升级。用已登录的 GitHub CLI 获取 main 源码并记录提交号；无权限时停止，不能改装上游。按本仓库 README 从同一份源码运行 `node extension/build.mjs` 并使用 `scripts/install.ps1`（Windows）或 `scripts/install.sh`（Linux/macOS）安装本机助手。不要运行 bootstrap，不要加载两份扩展。保留已有项目、权限和配对。请让我选择测试目录，读取允许、写入逐次询问；验证批准前文件不存在、批准后可读回。公网隧道、登录和授权由我确认。
 
 支持 **Linux、macOS 和 Windows**。网页预览可选安装，独立桌面伴侣主要面向 Windows，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
@@ -60,49 +60,21 @@
 
 ---
 
-## 一键安装（推荐）
+## 安装私有 R2 版
 
-无需提前安装 Python、Git、PowerShell 7 或 `cloudflared`。脚本会自动拉取最新正式版、通过独立 `uv` 托管 Python 环境、自动下载 `cloudflared`，并把 Chromium 扩展解压到固定目录且预注册固定扩展 ID（不再需要手动复制 32 位扩展 ID）。
+准备 Python 3.11+、Node.js、Git 和 GitHub CLI。先用 `gh auth status` 确认账号有私库权限。不要使用继承自上游的 bootstrap 脚本或扩展里的上游更新链接，它们不提供 R2。已有安装请先备份并核对扩展 ID，不要直接覆盖或并行加载。
 
-### Windows（普通用户 PowerShell 直接运行）
-
-```powershell
-irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
-```
-
-默认会同时装好 **桌面审批伴侣 + 桌面快捷方式 + `cloudflared` + 预注册的浏览器扩展目录**（`%LOCALAPPDATA%\GeminiBridge\extension\chromium`）：
-- **使用官方 Windows Gemini 桌面客户端**：直接双击桌面上的 **Gemini Bridge** 快捷方式，界面内添加项目目录、启动隧道并复制 `/mcp` 地址即可，无需安装浏览器扩展。
-- **使用 Chrome / Edge / Brave 网页版**：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」→ 选中终端打印的 `%LOCALAPPDATA%\GeminiBridge\extension\chromium` 目录即可生效（无需复制扩展 ID，也无需重跑脚本）。
-- 如需顺带安装网页截图插件，先执行 `$env:GEMINI_BRIDGE_WEB = '1'` 再运行上方命令；如需指定版本，可设置 `$env:GEMINI_BRIDGE_VERSION = 'v0.2.4'`。
-
-### Linux / macOS
+### 0. 首次获取源码
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash
-```
-
-如需同时安装可选插件，可传参运行：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
-```
-
----
-
-## 手动安装
-
-### 0. 获取本机助手
-
-需要 Python 3.11 或更新版本。在 [Releases](https://github.com/Sword-New-New/Gemini-Bridge/releases) 下载同一版本的源码包和浏览器附件，解压源码包后进入含有 `scripts` 的目录。参与开发也可克隆仓库：
-
-```bash
-git clone https://github.com/Sword-New-New/Gemini-Bridge.git
-cd Gemini-Bridge
+gh repo clone yangyeran/Gemini-Bridge-R2 -- --branch main
+cd Gemini-Bridge-R2
+git rev-parse HEAD
 ```
 
 ### 1. 安装浏览器扩展
 
-Chromium 用户把发布页的 `gemini-bridge-chromium.zip` 解压到固定目录，按下面的步骤加载它。用源码自行构建时才需要 Node.js：
+在仓库根目录构建 R2 扩展：
 
 ```bash
 node extension/build.mjs
@@ -112,10 +84,10 @@ node extension/build.mjs
 
 - **Chrome / Edge / Brave**：
   1. 打开 `chrome://extensions`（或 `edge://extensions`），开启右上角「开发者模式」；
-  2. 点击「加载已解压的扩展程序」，选择刚解压的目录（自行构建时选 `dist/chromium/`）；
+  2. 点击「加载已解压的扩展程序」，选择 `dist/chromium/`。
   3. 扩展 ID 已通过 `manifest.chromium.json` 固定为 `emacdnjklablpggjeffmmnmjpfdjieal` 并由安装脚本自动预注册，**无需手动复制扩展 ID**（仅当你自行移除了 `key` 或魔改构建时才需要额外传 `-ChromeId` / `--chrome-id`）。
 - **Firefox**：
-  - 日常安装：直接下载发布页的 Mozilla 签名开源版 `.xpi`，拖入 Firefox 并确认添加；普通扩展 ZIP 供构建和验证使用。
+  - 上游签名包不包含 R2 改动。
   - 开发体验：运行 `web-ext run --source-dir dist/firefox --start-url https://gemini.google.com/app`。
 
 ### 2. 安装本机服务并注册浏览器
