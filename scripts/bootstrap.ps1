@@ -51,37 +51,9 @@ function Get-HostArch {
 }
 
 function Get-LatestReleaseTag([string]$GitHubRepo) {
-    $url = "https://github.com/$GitHubRepo/releases/latest"
-    try {
-        $req = [System.Net.HttpWebRequest]::Create($url)
-        $req.Method = 'HEAD'
-        $req.AllowAutoRedirect = $false
-        $req.UserAgent = 'GeminiBridge-Bootstrap/1.0'
-        $resp = $req.GetResponse()
-        try {
-            $loc = $resp.Headers['Location']
-            if ($loc -and ($loc -match '/releases/tag/([^/?#]+)')) {
-                return $Matches[1]
-            }
-        } finally {
-            $resp.Close()
-        }
-    } catch [System.Net.WebException] {
-        if ($_.Exception.Response) {
-            $loc = $_.Exception.Response.Headers['Location']
-            $_.Exception.Response.Close()
-            if ($loc -and ($loc -match '/releases/tag/([^/?#]+)')) {
-                return $Matches[1]
-            }
-        }
-    }
-    try {
-        $api = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$GitHubRepo/releases/latest" -Headers @{ 'User-Agent' = 'GeminiBridge-Bootstrap/1.0' }
-        if ($api.tag_name) { return [string]$api.tag_name }
-    } catch {
-        Write-WarnLine "Could not resolve latest release tag; falling back to branch 'main'."
-    }
-    return 'main'
+    $tag = & gh api --hostname github.com "repos/$GitHubRepo/releases/latest" --jq .tag_name
+    if ($LASTEXITCODE -ne 0 -or !$tag) { throw 'Private repository unavailable. Check gh auth status.' }
+    return $tag
 }
 
 function Invoke-DownloadFile([string]$Uri, [string]$OutFile) {
@@ -229,7 +201,7 @@ function Copy-DesktopAssets([string]$RepoDir, [string]$VenvPython) {
     New-Item -ItemType Directory -Force -Path (Join-Path $uiDest 'icons') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $uiDest 'locales') | Out-Null
     $uiFiles = @(
-        'api.js', 'client.js', 'i18n.js', 'index.html', 'panel.js', 'renderers.js', 'style.css',
+        'desktop_drawer.js', 'bridge_overlay.js', 'turn_progress.js', 'consent_detector.js', 'island_motion.js', 'api.js', 'client.js', 'i18n.js', 'index.html', 'panel.js', 'renderers.js', 'style.css',
         'locales\en.js', 'locales\zh-CN.js',
         'icons\icon.svg', 'icons\icon.ico', 'icons\icon-16.png', 'icons\icon-32.png',
         'icons\icon-48.png', 'icons\icon-128.png', 'icons\icon-256.png'
@@ -260,7 +232,7 @@ function Assemble-ChromiumExtensionFromSource([string]$RepoDir, [string]$DestDir
     New-Item -ItemType Directory -Force -Path (Join-Path $DestDir 'icons') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $DestDir 'locales') | Out-Null
     $runtimeFiles = @(
-        'api.js', 'background.js', 'bridge_overlay.js', 'client.js', 'consent_detector.js',
+        'island_motion.js', 'api.js', 'background.js', 'bridge_overlay.js', 'turn_progress.js', 'client.js', 'consent_detector.js',
         'content_boot.js', 'i18n.js', 'locales\en.js', 'locales\zh-CN.js', 'index.html',
         'panel.js', 'renderers.js', 'style.css',
         'icons\icon.svg', 'icons\icon-16.png', 'icons\icon-32.png', 'icons\icon-48.png', 'icons\icon-128.png'
@@ -276,9 +248,8 @@ function Assemble-ChromiumExtensionFromSource([string]$RepoDir, [string]$DestDir
 }
 
 # Resolve effective options (parameters override env vars)
-if ([string]::IsNullOrWhiteSpace($Repo)) {
-    $Repo = if ($env:GEMINI_BRIDGE_REPO) { $env:GEMINI_BRIDGE_REPO } else { 'Sword-New-New/Gemini-Bridge' }
-}
+if ($Repo -and $Repo -ne 'yangyeran/Gemini-Bridge-R2') { throw 'Only private R3 releases are supported.' }
+$Repo = 'yangyeran/Gemini-Bridge-R2'
 if ([string]::IsNullOrWhiteSpace($Version) -and $env:GEMINI_BRIDGE_VERSION) { $Version = $env:GEMINI_BRIDGE_VERSION }
 if ([string]::IsNullOrWhiteSpace($SourceDir) -and $env:GEMINI_BRIDGE_SOURCE_DIR) { $SourceDir = $env:GEMINI_BRIDGE_SOURCE_DIR }
 if ([string]::IsNullOrWhiteSpace($PythonExe) -and $env:GEMINI_BRIDGE_PYTHON) { $PythonExe = $env:GEMINI_BRIDGE_PYTHON }
@@ -323,54 +294,17 @@ try {
         }
         $repoDir = $resolvedSrc
         Write-Step "Using local source directory: $repoDir"
-    } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'backend\pyproject.toml'))) {
-        $repoDir = Split-Path -Parent $PSScriptRoot
-        Write-Step "Detected local repository: $repoDir"
     } else {
-        $resolvedTag = if ([string]::IsNullOrWhiteSpace($Version)) { Get-LatestReleaseTag $Repo } else { $Version.Trim() }
-        $archiveUrl = if ($resolvedTag -eq 'main') {
-            "https://github.com/$Repo/archive/refs/heads/main.zip"
-        } else {
-            "https://github.com/$Repo/archive/refs/tags/$resolvedTag.zip"
-        }
-        $srcZip = Join-Path $tempDir 'source.zip'
-        $srcExtract = Join-Path $tempDir 'source'
-        Write-Step "Downloading Gemini Bridge ($resolvedTag)..."
-        Invoke-DownloadFile $archiveUrl $srcZip
-        Expand-ZipClean $srcZip $srcExtract
-        $topDir = Get-ChildItem -LiteralPath $srcExtract -Directory | Select-Object -First 1
-        if (!$topDir -or !(Test-Path -LiteralPath (Join-Path $topDir.FullName 'backend\pyproject.toml'))) {
-            throw 'Downloaded archive does not contain backend\pyproject.toml.'
-        }
-        $repoDir = $topDir.FullName
+        $resolvedTag = if ($Version) { $Version.Trim() } else { Get-LatestReleaseTag $Repo }
+        if ($resolvedTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected vX.Y.Z' }
+        $repoDir = Join-Path $tempDir 'source'
+        & gh repo clone "github.com/$Repo" $repoDir -- --depth 1 --branch $resolvedTag
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot clone private release' }
+        $verified = & git -C $repoDir describe --tags --exact-match HEAD
+        if ($LASTEXITCODE -ne 0 -or $verified -cne $resolvedTag) { throw 'Release tag mismatch' }
     }
-
-    # 2. Prepare Chromium extension in a permanent directory
-    $extReady = $false
-    if ($resolvedTag -and ($resolvedTag -ne 'main')) {
-        $extZipUrl = "https://github.com/$Repo/releases/download/$resolvedTag/gemini-bridge-chromium.zip"
-        $extZip = Join-Path $tempDir 'gemini-bridge-chromium.zip'
-        try {
-            Write-Step "Downloading Chromium extension ($resolvedTag)..."
-            Invoke-DownloadFile $extZipUrl $extZip
-            Expand-ZipClean $extZip $chromiumExtDir
-            $extReady = Test-Path -LiteralPath (Join-Path $chromiumExtDir 'manifest.json')
-        } catch {
-            Write-WarnLine "Release chromium zip unavailable ($($_.Exception.Message)); assembling from source..."
-        }
-    }
-    if (!$extReady) {
-        $distChromium = Join-Path $repoDir 'dist\chromium'
-        if (Test-Path -LiteralPath (Join-Path $distChromium 'manifest.json')) {
-            if (Test-Path -LiteralPath $chromiumExtDir) { Remove-Item -LiteralPath $chromiumExtDir -Recurse -Force }
-            New-Item -ItemType Directory -Force -Path $chromiumExtDir | Out-Null
-            Copy-Item -Path (Join-Path $distChromium '*') -Destination $chromiumExtDir -Recurse -Force
-            $extReady = $true
-        } else {
-            $extReady = Assemble-ChromiumExtensionFromSource $repoDir $chromiumExtDir
-        }
-    }
-
+    $extReady = Assemble-ChromiumExtensionFromSource $repoDir $chromiumExtDir
+    if (!$extReady) { throw 'Failed to assemble R3 extension' }
     $manifestChromeId = if ($extReady) {
         Get-ChromeExtensionIdFromManifest (Join-Path $chromiumExtDir 'manifest.json')
     } else {

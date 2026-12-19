@@ -13,11 +13,15 @@ import {
   decideApproval,
   enqueueNote,
   getDashboard,
+  privateRelease,
   listActivity,
   listApprovals,
   saveProjectPolicy,
   sendDesktopNotification,
   setDriveRoots,
+  setSessionName,
+  setConnectionName,
+  setDesktopSecretUrl,
   setLanguage,
   setSessionMode,
   setSessionProject,
@@ -27,11 +31,10 @@ import {
 const ext = globalThis.browser ?? globalThis.chrome;
 const CHANNEL = "gemini-bridge-v1";
 const ALLOWED_ORIGIN = "https://gemini.google.com";
-const REPO_SLUG = "Sword-New-New/Gemini-Bridge";
+const REPO_SLUG = "yangyeran/Gemini-Bridge-R2";
 const REPO_URL = `https://github.com/${REPO_SLUG}`;
 const RELEASES_URL = `${REPO_URL}/releases/latest`;
-const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
-const UPDATE_CACHE_KEY = "gemini_bridge_update_cache_v1";
+const UPDATE_CACHE_KEY = "gemini_bridge_r3_private_v1";
 const UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function parseSemver(raw) {
@@ -115,7 +118,7 @@ async function checkRepoUpdate({ force = false } = {}) {
     !force &&
     cached &&
     typeof cached === "object" &&
-    cached.currentVersion === currentVersion &&
+    cached.repoUrl === REPO_URL && cached.currentVersion === currentVersion &&
     Number.isFinite(cached.checkedAt) &&
     now - cached.checkedAt < UPDATE_CACHE_TTL_MS
   ) {
@@ -123,38 +126,12 @@ async function checkRepoUpdate({ force = false } = {}) {
   }
 
   try {
-    const resp = await fetch(LATEST_RELEASE_API, {
-      headers: { Accept: "application/vnd.github+json" },
-      cache: "no-store",
-    });
-    if (!resp.ok) {
-      throw new Error(resp.status === 403 ? "GitHub API 访问受限，请稍后再试" : `HTTP ${resp.status}`);
-    }
-    const data = await resp.json();
-    if (data?.draft || data?.prerelease) {
-      const payload = {
-        ok: true,
-        currentVersion,
-        latestVersion: currentVersion,
-        hasUpdate: false,
-        repoUrl: REPO_URL,
-        releaseUrl: RELEASES_URL,
-        releaseName: "",
-        summary: "",
-        publishedAt: "",
-        checkedAt: now,
-        cached: false,
-      };
-      await writeLocalCache(UPDATE_CACHE_KEY, payload);
-      return payload;
-    }
+    const data = await privateRelease();
     const latestTag = String(data?.tag_name ?? "").trim();
     const latestVersion = latestTag.replace(/^v/i, "") || currentVersion;
     const hasUpdate = Boolean(latestTag && compareSemver(latestVersion, currentVersion) > 0);
-    const releaseUrl =
-      typeof data?.html_url === "string" && data.html_url.startsWith("https://github.com/")
-        ? data.html_url
-        : RELEASES_URL;
+    if (!/^v\d+\.\d+\.\d+$/.test(latestTag)) throw new Error("Invalid R3 release");
+    const releaseUrl = REPO_URL + "/releases/tag/" + latestTag;
     const payload = {
       ok: true,
       currentVersion,
@@ -338,6 +315,12 @@ async function handleOperation(message, sender) {
       return setSessionMode(message.cid, message.path, message.mode);
     case "session.project":
       return setSessionProject(message.cid, message.path, message.project);
+    case "session.name":
+      return setSessionName(message.number, message.name);
+    case "connections.name":
+      return setConnectionName(message.cid, message.name);
+    case "prefs.setDesktopSecretUrl":
+      return setDesktopSecretUrl(message.enabled);
     case "prefs.setLanguage":
       return setLanguage(message.lang);
     case "access.setDriveRoots":

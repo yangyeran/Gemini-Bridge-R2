@@ -56,6 +56,7 @@ class ChatTicketTests(unittest.TestCase):
             self.assertEqual(scoped[:-1], recent)
             self.assertEqual(scoped[-1], {
                 "cid": "link", "path": old_path, "mode": "inherit", "project": "beta", "revision": 2,
+                "number": 1, "name": "",
             })
             self.assertNotIn(token, json.dumps(scoped))
 
@@ -80,6 +81,29 @@ class ChatTicketTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 store.check_chat_ticket("other", token)
             store.check_chat_ticket("other", None)
+
+    def test_agent_is_a_permanent_conversation_scoped_to_account_and_connection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "store.db"
+            store = Store(db)
+            store.sync_links("local", {"link": "Gemini"})
+            self.assertIsNone(store.chat_ticket("local", "link", "/agent", lookup_only=True)["sessionToken"])
+            token = store.chat_ticket("local", "link", "/agent")["sessionToken"]
+            store.set_chat_mode("local", "link", "/agent", "readonly")
+            store = Store(db)
+            for lookup in (True, False):
+                session = store.chat_ticket("local", "link", "/agent", lookup_only=lookup)
+                self.assertEqual((session["sessionToken"], session["mode"]), (token, "readonly"))
+            self.assertEqual([s["path"] for s in store.list_chat_sessions("local")], ["/agent"])
+            for path in ("/u/2/agent", "/app/agent"):
+                self.assertNotEqual(store.chat_ticket("local", "link", path)["sessionToken"], token)
+            for path in ("/agents", "/agent/extra", "/app/chat/agent", "/u/x/agent", "/agent?x", "/app/" + "x" * 161):
+                with self.subTest(path=path), self.assertRaises(Problem):
+                    store.chat_ticket("local", "link", path)
+            store.sync_links("local", {"another": "Gemini"})
+            fresh = store.chat_ticket("local", "another", "/agent")
+            self.assertNotEqual(fresh["sessionToken"], token)
+            self.assertEqual(fresh["mode"], "inherit")
 
     def test_sibling_gemini_oauth_links_share_ticket_on_same_origin(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -504,6 +528,16 @@ class ChatTicketTests(unittest.TestCase):
                     self.assertIsNone(sessions_by_path["/app/tab-a"]["project"])
                     self.assertEqual(sessions_by_path["/app/tab-b"]["project"], "beta")
 
+                    (alpha / "AGENTS.md").write_text("alpha rules", encoding="utf-8")
+                    (beta / "CLAUDE.md").write_text("beta rules", encoding="utf-8")
+                    for token, rules in ((token_a, "alpha rules"), (token_b, "beta rules")):
+                        first = await call_tool("read_file", path="readme.txt", session_id=token)
+                        data = json.loads(first["content"][0]["text"])
+                        self.assertEqual(data["project_instructions"][0]["content"], rules)
+                        again = await call_tool("list_directory", path=".", session_id=token)
+                        self.assertNotIn("project_instructions", again["content"][0]["text"])
+                    (beta / "AGENTS.md").write_text("updated rules", encoding="utf-8")
+
                     # Concurrent calls across both tabs resolve independently
                     scope_a, scope_b, scope_b_explicit, lines_a, lines_b, file_a, file_b, dir_b = await asyncio.gather(
                         call_tool("file_access_scope", session_id=token_a),
@@ -521,6 +555,8 @@ class ChatTicketTests(unittest.TestCase):
                     sa = json.loads(scope_a["content"][0]["text"])
                     sb = json.loads(scope_b["content"][0]["text"])
                     sbe = json.loads(scope_b_explicit["content"][0]["text"])
+                    self.assertEqual(sb["inline_instructions"][0]["content"], "updated rules")
+                    self.assertEqual(sbe["inline_instructions"][0]["content"], "alpha rules")
                     self.assertEqual(sa["project"], "alpha")
                     self.assertEqual(Path(sa["file_tools_relative_to"]), alpha.resolve())
                     self.assertEqual(sb["project"], "beta")

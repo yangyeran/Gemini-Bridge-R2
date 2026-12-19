@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 DEFAULT_CHROME_ID="emacdnjklablpggjeffmmnmjpfdjieal"
-REPO="${GEMINI_BRIDGE_REPO:-Sword-New-New/Gemini-Bridge}"
+REPO="yangyeran/Gemini-Bridge-R2"
 VERSION="${GEMINI_BRIDGE_VERSION:-}"
 SOURCE_DIR="${GEMINI_BRIDGE_SOURCE_DIR:-}"
 INSTALL_WEB=false
@@ -34,7 +34,7 @@ usage() {
 Usage: bootstrap.sh [options]
 
 Options:
-  --version <tag>       Install a specific tag (e.g. v0.2.4) or "main" (default: latest release)
+  --version <tag>       Install a specific tag (e.g. v0.3.0) (default: latest release)
   --source-dir <path>   Install from an existing local repository directory
   --chrome-id <id>      Register an additional Chromium extension ID (repeatable)
   --web                 Install optional headless web preview & screenshot plugin
@@ -112,20 +112,7 @@ download_file() {
 }
 
 resolve_latest_tag() {
-    local url="https://github.com/$REPO/releases/latest"
-    local effective=""
-    if command -v curl >/dev/null 2>&1; then
-        effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' -A "GeminiBridge-Bootstrap/1.0" "$url" 2>/dev/null || true)"
-    elif command -v wget >/dev/null 2>&1; then
-        effective="$(wget --spider --max-redirect=5 --user-agent="GeminiBridge-Bootstrap/1.0" "$url" 2>&1 | sed -n 's/^[[:space:]]*Location:[[:space:]]*\([^[:space:]]*\).*$/\1/p' | tr -d '\r' | tail -n 1 || true)"
-    fi
-    if [[ "$effective" == */releases/tag/* ]]; then
-        local tag="${effective##*/releases/tag/}"
-        printf '%s\n' "${tag%%[?#]*}"
-        return 0
-    fi
-    warn "Could not resolve latest release tag; falling back to branch 'main'."
-    printf 'main\n'
+    gh api --hostname github.com "repos/$REPO/releases/latest" --jq .tag_name
 }
 
 has_valid_python311() {
@@ -222,7 +209,7 @@ assemble_chromium_extension_from_source() {
     rm -rf -- "$dest_dir"
     mkdir -p -- "$dest_dir/icons" "$dest_dir/locales"
     local files=(
-        api.js background.js bridge_overlay.js client.js consent_detector.js
+        api.js background.js bridge_overlay.js turn_progress.js island_motion.js client.js consent_detector.js
         content_boot.js i18n.js locales/en.js locales/zh-CN.js index.html
         panel.js renderers.js style.css
         icons/icon.svg icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
@@ -244,34 +231,12 @@ if [[ -n "$SOURCE_DIR" ]]; then
     REPO_DIR="$(cd -- "$SOURCE_DIR" && pwd)"
     [[ -f "$REPO_DIR/backend/pyproject.toml" ]] || { echo "Invalid --source-dir: $REPO_DIR" >&2; exit 1; }
     log "Using local source directory: $REPO_DIR"
-elif [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-    _candidate="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ -f "$_candidate/backend/pyproject.toml" ]]; then
-        REPO_DIR="$_candidate"
-        log "Detected local repository: $REPO_DIR"
-    fi
-fi
-
-if [[ -z "$REPO_DIR" ]]; then
-    if [[ -n "$VERSION" ]]; then
-        RESOLVED_TAG="$VERSION"
-    else
-        RESOLVED_TAG="$(resolve_latest_tag)"
-    fi
-    if [[ "$RESOLVED_TAG" == "main" ]]; then
-        ARCHIVE_URL="https://github.com/$REPO/archive/refs/heads/main.tar.gz"
-    else
-        ARCHIVE_URL="https://github.com/$REPO/archive/refs/tags/$RESOLVED_TAG.tar.gz"
-    fi
-    log "Downloading Gemini Bridge ($RESOLVED_TAG)..."
-    download_file "$ARCHIVE_URL" "$TMP_DIR/source.tar.gz"
-    mkdir -p -- "$TMP_DIR/source"
-    tar -xzf "$TMP_DIR/source.tar.gz" -C "$TMP_DIR/source"
-    REPO_DIR="$(find "$TMP_DIR/source" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    [[ -n "$REPO_DIR" && -f "$REPO_DIR/backend/pyproject.toml" ]] || {
-        echo "Downloaded archive does not contain backend/pyproject.toml." >&2
-        exit 1
-    }
+else
+    RESOLVED_TAG="${VERSION:-$(resolve_latest_tag)}"
+    [[ "$RESOLVED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected private release vX.Y.Z" >&2; exit 1; }
+    REPO_DIR="$TMP_DIR/source"
+    gh repo clone "github.com/$REPO" "$REPO_DIR" -- --depth 1 --branch "$RESOLVED_TAG"
+    [[ "$(git -C "$REPO_DIR" describe --tags --exact-match HEAD)" == "$RESOLVED_TAG" ]] || exit 1
 fi
 
 # 2. Create isolated Python 3.11+ environment (auto-managed via uv if needed)
@@ -322,33 +287,9 @@ if $INSTALL_WEB && [[ -z "${GEMINI_BRIDGE_WEB_BROWSER_BIN:-}" ]]; then
 fi
 
 # 4. Prepare Chromium extension in a permanent directory
-EXT_READY=false
-if [[ -n "$RESOLVED_TAG" && "$RESOLVED_TAG" != "main" ]]; then
-    EXT_ZIP_URL="https://github.com/$REPO/releases/download/$RESOLVED_TAG/gemini-bridge-chromium.zip"
-    log "Downloading Chromium extension ($RESOLVED_TAG)..."
-    if download_file "$EXT_ZIP_URL" "$TMP_DIR/gemini-bridge-chromium.zip"; then
-        rm -rf -- "$EXT_DIR"
-        mkdir -p -- "$EXT_DIR"
-        "$VENV/bin/python" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-            "$TMP_DIR/gemini-bridge-chromium.zip" "$EXT_DIR"
-        [[ -f "$EXT_DIR/manifest.json" ]] && EXT_READY=true
-    else
-        warn "Release chromium zip unavailable; assembling from source..."
-    fi
-fi
-if ! $EXT_READY; then
-    if [[ -f "$REPO_DIR/dist/chromium/manifest.json" ]]; then
-        rm -rf -- "$EXT_DIR"
-        mkdir -p -- "$EXT_DIR"
-        cp -R "$REPO_DIR/dist/chromium/." "$EXT_DIR/"
-        EXT_READY=true
-    elif assemble_chromium_extension_from_source "$REPO_DIR" "$EXT_DIR"; then
-        EXT_READY=true
-    fi
-fi
+EXT_READY=true
+assemble_chromium_extension_from_source "$REPO_DIR" "$EXT_DIR" || exit 1
 
-MANIFEST_CHROME_ID=""
-HAS_FIXED_KEY=false
 if $EXT_READY; then
     MANIFEST_CHROME_ID="$("$VENV/bin/python" - "$EXT_DIR/manifest.json" <<'PY'
 import base64, hashlib, json, sys

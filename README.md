@@ -1,16 +1,16 @@
 # Gemini Bridge
 
-> **R2** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.4 (MIT). [R2 build and checks](docs/R2.md).
+> **R3** is based on [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) v0.2.9 (MIT). [R3 build and checks](docs/R3.md).
 
 **English** | [简体中文](README.zh-CN.md)
 
 Connect Gemini Web and the official Gemini Desktop client to your **Linux, macOS, or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.
 
-Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel** (with automatic `localhost.run` SSH fallback on 429/unavailability), or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve` or `tunnel`.
+Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel**, or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve` or `tunnel`.
 
 ## Paste to Your Local Agent to Install
 
-> Install R2 from the private repository https://github.com/yangyeran/Gemini-Bridge-R2. Check and back up any existing installation, including its extension ID and path. Use authenticated GitHub CLI to fetch main and record the commit. Stop if access fails; never substitute upstream. Build with `node extension/build.mjs` and install the local host from the same checkout using `scripts/install.ps1` (Windows) or `scripts/install.sh` (Linux/macOS). Do not use bootstrap or load duplicate extensions. Preserve existing projects, permissions and pairing. Let me choose a test folder with reads allowed and writes set to ask. Verify a new file is absent before approval and readable after approval. I will confirm public tunnels, login and authorization.
+> Install R3 from the private repository https://github.com/yangyeran/Gemini-Bridge-R2. Check and back up any existing installation, including its extension ID and path. Use authenticated GitHub CLI to fetch the latest stable release tag and record the commit. Stop if access fails; never substitute upstream. Build with `node extension/build.mjs` and install the local host from the same checkout using `scripts/install.ps1` (Windows) or `scripts/install.sh` (Linux/macOS). Do not load duplicate extensions. Preserve existing projects, permissions and pairing. Let me choose a test folder with reads allowed and writes set to ask. Verify a new file is absent before approval and readable after approval. I will confirm public tunnels, login and authorization.
 
 Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
@@ -34,7 +34,13 @@ Supports **Linux, macOS, and Windows**. Optional headless web preview is availab
 - **Bilingual UI (English & 简体中文)**: Unified `auto` / `en` / `zh-CN` language preference synced across the browser extension, side panel, and Desktop Companion.
 - **Single-Codebase MV3 Extension**: Zero-dependency build outputs packages for both **Firefox** (Mozilla AMO signed `.xpi` on Releases) and **Chrome / Edge / Brave** with minimal permissions (`https://gemini.google.com/*`, `nativeMessaging`, `notifications`, local `storage`, plus `sidePanel` on Chromium). **Zero telemetry, zero data collection.**
 - **Modular Plugin Architecture**: The core stays lean with no browser-engine or game-engine dependencies. Install optional plugins like `plugins/web` (local headless Chromium screenshots & console/network diagnostics) or `plugins/godot` as needed—permission switches appear automatically in *More Settings*.
-- **Standalone Desktop Companion (Windows)**: Run `gemini-bridge app` for a native window and system tray that shares the local control plane in-process (no extra HTTP control port). Start/stop `tunnel` or `serve`, configure a Cloudflare Named Tunnel, or enable 256-bit secret-URL mode for direct pairing with the official Windows Gemini desktop client without external browser OAuth redirects.
+- **Windows taskbar controls**: Run `gemini-bridge app` to start in the background. Click **Bridge** just left of the notification area on the primary taskbar to manage connections and tunnels. Right-click to start or stop the service or quit. The button is a separate overlay that needs free space on a horizontal taskbar. The console loads on demand and shares the local control plane in-process (no extra HTTP control port). Start/stop `tunnel` or `serve`, configure a Cloudflare Named Tunnel, or enable 256-bit secret-URL mode for direct pairing with the official Windows Gemini desktop client without external browser OAuth redirects.
+  - The taskbar pill summarizes activity in plain language. Hovering gently enlarges the idle pill. During a call, shortly after it finishes, or while approval or service issues need attention, hover to see details. Move onto the card to keep it open. Click the pill to manage the service, and click again, use × or click outside to close.
+  - After pairing, name the new connection or skip the prompt. Change it later in **More settings**. When a web chat first binds, a notification invites you to name it. Approvals show the chat name or number alongside the connection name. Requests without a chat identifier show only the connection name.
+  - Pairing and approval requests slide in at the bottom right, grouped by type. Click to check the pairing code or review a request. The × dismisses only the reminder. Details opened from notifications stay open on outside clicks. The review card closes after the last pending request is resolved.
+  - If Gemini desktop cannot redirect for authorization, enable the secret URL in **Connect & Pair**. The web island's **More settings** also lets you choose the authorization mode for the next Bridge app launch. Web-only users can skip this. Keep the URL private.
+  - **Windows floating controls** share the web home island and chat toolbar. Hover to expand, then choose Pair Gemini or Activate. For custom connectors, enter the exact Gemini connector name under Settings → More settings. Desktop activation uses Windows UI Automation on the foreground Gemini composer. Activate before typing, review the session ticket and send it yourself. Existing drafts are preserved. If detection fails, type `@` to select the connector manually.
+  - The island follows the sidebar and prompt. Drag to override positioning or right-click to reset. Minimizing Gemini sends it to the taskbar dot. Check the source and project before approving requests from other local connections. Run `gemini-bridge app --no-tray` for a window-only launch.
 
 ---
 
@@ -62,21 +68,21 @@ Supports **Linux, macOS, and Windows**. Optional headless web preview is availab
 
 ---
 
-## Install private R2
+## Install private R3
 
-Requires Python 3.11+, Node.js, Git and GitHub CLI. Check private access with `gh auth status`. The inherited bootstrap scripts and extension update links target upstream, not R2. Back up existing installations and verify their extension IDs before upgrading. Do not load duplicate extensions.
+Requires Python 3.11+, Node.js, Git and GitHub CLI. Check private access with `gh auth status`. R3 bootstrap and update checks use GitHub CLI and private releases only. Back up existing installations and verify their extension IDs before upgrading. Do not load duplicate extensions.
 
 ### 0. First checkout
 
 ```bash
-gh repo clone yangyeran/Gemini-Bridge-R2 -- --branch main
+gh repo clone yangyeran/Gemini-Bridge-R2 -- --branch v0.3.0
 cd Gemini-Bridge-R2
 git rev-parse HEAD
 ```
 
 ### 1. Install the Browser Extension
 
-Build the R2 extension from the repository root:
+Build the R3 extension from the repository root:
 
 ```bash
 node extension/build.mjs
@@ -89,7 +95,7 @@ Build outputs are written to `dist/`:
   2. Click **Load unpacked** and select `dist/chromium/`.
   3. The Extension ID is fixed (`emacdnjklablpggjeffmmnmjpfdjieal`) via `manifest.chromium.json` and pre-registered automatically by the install scripts—**no manual ID copying required** (only pass `-ChromeId` / `--chrome-id` if you customized the manifest key).
 - **Firefox**:
-  - Upstream signed packages do not include R2 changes.
+  - Upstream signed packages do not include R3 changes.
   - Development: Run `web-ext run --source-dir dist/firefox --start-url https://gemini.google.com/app`.
 
 ### 2. Install the Local Service & Register Native Messaging
@@ -124,18 +130,20 @@ bash scripts/install.sh --godot
 gemini-bridge add /path/to/your-project
 
 # Start the local MCP service + free temporary HTTPS tunnel
-# (tries Cloudflare Quick Tunnel first; auto-falls back to localhost.run over SSH if cloudflared is missing or hits HTTP 429)
 gemini-bridge tunnel
-
-# Or force a specific temporary tunnel provider: auto | cloudflare | localhost.run
-gemini-bridge tunnel --tunnel-provider localhost.run
 ```
+
+Bridge starts the local MCP service first. When Cloudflare Quick Tunnel returns HTTP 429, Bridge waits 1, 5, 15, 30 and then 60 minutes between attempts. A longer Retry-After value takes precedence when cloudflared reports it. The cooldown survives restarts. Gemini can connect only after the public HTTPS endpoint is available.
+
+**Optional Tailscale Funnel** provides a stable HTTPS address while the device name and tailnet domain remain unchanged. [Install Tailscale](https://tailscale.com/download), sign in, then choose **Bridge → tunnel → Public tunnel → Tailscale Funnel** and apply the change. From a terminal, run `gemini-bridge tunnel --tunnel-provider tailscale`. Follow any Tailscale authorization prompt.
+
+[Funnel](https://tailscale.com/docs/features/tailscale-funnel) exposes MCP to the public internet. Bridge still requires OAuth or a secret URL. Keep private URLs confidential. Bridge leaves existing Tailscale routes on port 443 alone and reports any conflict. Stopping Bridge closes its foreground Funnel without signing you out.
 
 On Windows, register projects with e.g. `gemini-bridge add "D:\MyProject"` (or add/remove workspaces live in the extension or Desktop Companion UI). Temporary tunnel URLs change on restart and require updating the `/mcp` URL in Gemini, **while existing chats preserve continuity via automatic / one-click session ticket rebinding**: after reconnecting, opening or clicking *Insert token* / *Activate* in an existing chat automatically rebinds its session ticket, session mode, and bound workspace to the new connection.
 
 Open Gemini Web's **Left sidebar → More / Settings → Connected Apps → Custom** (direct link: `https://gemini.google.com/apps`) and paste the printed `/mcp` HTTPS URL. On first pairing, run `gemini-bridge approve <PAIRING_CODE>` in your terminal to authorize locally, then refresh Gemini—the control island turns green when connected.
 
-> **Bring your own gateway**: Prefer your own HTTPS reverse proxy, Tailscale Funnel, or loopback-only setup? Use `gemini-bridge serve --origin https://your-domain.example`. For a permanent custom Cloudflare domain that survives restarts without updating `/mcp` (or when Quick Tunnel hits HTTP 429 and you want a fixed domain instead of `localhost.run` fallback), pass `--tunnel-token <TOKEN> --origin https://your-domain.example` to `tunnel` or `app` (prefer setting `GEMINI_BRIDGE_TUNNEL_TOKEN` via environment variable; see the step-by-step [Cloudflare Named Tunnel Guide](docs/CLOUDFLARE_NAMED_TUNNEL.md)).
+> **Bring your own gateway**: Prefer your own HTTPS reverse proxy, Tailscale Funnel, or loopback-only setup? Use `gemini-bridge serve --origin https://your-domain.example`. For a permanent custom Cloudflare domain that survives restarts without updating `/mcp` (or when Quick Tunnel hits HTTP 429 and you want a fixed domain), pass `--tunnel-token <TOKEN> --origin https://your-domain.example` to `tunnel` or `app` (prefer setting `GEMINI_BRIDGE_TUNNEL_TOKEN` via environment variable; see the step-by-step [Cloudflare Named Tunnel Guide](docs/CLOUDFLARE_NAMED_TUNNEL.md)).
 > For the official Windows desktop client, launch `gemini-bridge app` (or the desktop shortcut) to manage `tunnel`/`serve`, optionally enable *Secret-URL mode* (no browser OAuth redirect), and copy the MCP URL with one click. Never sync your local state directory to cloud drives. See [backend/README.md](backend/README.md) for full CLI and test documentation.
 
 ### 4. Activate & Verify in a New Chat

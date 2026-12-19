@@ -115,7 +115,7 @@ def filesystem_files(projects, checkout, folder, include_ignored):
 
 def files_under(projects, checkout, folder, ignored=False):
     if not folder.is_dir() and not folder.is_file():
-        raise ValueError("Search scope must be a directory.")
+        raise ValueError("Search scope must be an existing file or directory.")
     if not ignored:
         rel = folder.relative_to(checkout).as_posix()
         try:
@@ -364,8 +364,8 @@ def search(projects, project, worktree, mode, query, under, glob, case_sensitive
             raise ValueError("Stream mode uses a nonempty literal, under=file and start_byte; omit regex, group_by_file, glob and offset.")
         return _stream_search(projects, checkout, folder, query, case_sensitive, include_ignored,
                               limit, start_byte, control or StreamControl())
-    if start_byte or not folder.is_dir():
-        raise ValueError("Use mode=stream for a single file or start_byte; directory search requires a folder.")
+    if start_byte:
+        raise ValueError("Use mode=stream for start_byte.")
     needle = query if case_sensitive else query.casefold()
     filt = glob if case_sensitive else glob.casefold()
     pattern = _compile_search_pattern(query, regex=regex, case_sensitive=case_sensitive)
@@ -474,7 +474,7 @@ def add_search(mcp, projects):
                            project: str | None = None, worktree: str | None = None,
                            regex: bool = False, group_by_file: bool = False,
                            start_byte: Annotated[int, Field(ge=0)] = 0) -> dict:
-        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex; text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true for one summary per matching file. Filter directories by under/glob. For a known large log or minified UTF-8 file use mode=stream, under=one exact file path, query=literal. Stream returns non-overlapping byte_offset hits and excerpts, up to ~128 MiB or ~6 seconds per page. If next_byte is not null, search is incomplete: pass it as start_byte to continue, not offset. No regex, glob or grouping in stream mode. Respects .gitignore unless include_ignored=true. Never follows symlinks."""
+        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex; text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true for one summary per matching file. Filter by under (directory or single file) and glob. For a known large log or minified UTF-8 file use mode=stream, under=one exact file path, query=literal. Stream returns non-overlapping byte_offset hits and excerpts, up to ~128 MiB or ~6 seconds per page. If next_byte is not null, search is incomplete: pass it as start_byte to continue, not offset. No regex, glob or grouping in stream mode. Respects .gitignore unless include_ignored=true. Never follows symlinks."""
         permissions = getattr(mcp, "permissions", None)
         control = StreamControl(permissions) if mode == "stream" else None
         if control and permissions:

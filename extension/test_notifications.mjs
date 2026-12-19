@@ -22,6 +22,10 @@ const ext = {
     getPlatformInfo: async () => ({ os }),
     onMessage: listener("message"),
     sendNativeMessage(host, request, cb) {
+      if (request.op === "update.private") {
+        cb({ v: 1, ok: true, data: { tag_name: "v0.3.1", html_url: "https://invalid.example" } });
+        return;
+      }
       native.push(request);
       cb({ v: 1, ok: true, data: { sent: nativeSent, backend: "osascript" } });
     },
@@ -59,6 +63,11 @@ try {
   globalThis.chrome = ext;
   globalThis.browser = undefined;
   await import("./src/background.js?first");
+  const check = await new Promise(resolve => events.message({
+    channel: "gemini-bridge-v1", op: "update.check", force: true,
+  }, sender, resolve));
+  assert.equal(check.data.releaseUrl, "https://github.com/yangyeran/Gemini-Bridge-R2/releases/tag/v0.3.1");
+  assert.equal(check.data.hasUpdate, true);
   const first = await notify();
   assert.equal(first.notified, true);
   assert.deepEqual(session[first.id], { tabId: 42, windowId: 7 });

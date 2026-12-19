@@ -26,7 +26,8 @@ async def check(root):
         "demo": {"root": str(project), "tasks": {}, "instructions": []},
     }}), encoding="utf-8")
     print("[1/4] 生成临时测试日志（64 MiB），不读取个人项目。", flush=True)
-    test = project / "sample.log"
+    # The checkout ignores *.log. Exercise normal search without overriding ignore rules.
+    test = project / "sample.txt"
     with test.open("wb") as f:
         for _ in range(64):
             f.write(b"abc\n" * 262144)
